@@ -1,3 +1,5 @@
+<p align="center"><img src="docs/logo.svg" alt="blood-diameter logo: a blood drop holding a circle and its diameter" width="140"></p>
+
 # blood-diameter
 
 A Diameter (RFC 6733) message decoder, encoder and builder, written in [Blood](https://blood-lang.org/).
@@ -72,7 +74,7 @@ The workspace route is exercised by `diameter-example` in this repository. The `
 
 ## Benchmarks
 
-Three programs decode and encode the same messages: this library, the Node `diameter` package 0.10.2 (the latest release, from 2020) and Go's `go-diameter` 4.6.0. Everything below comes from one run of `sh bench/run.sh` on an Apple M2 with one benchmark thread, and the full tables are in [`bench/results/RESULTS.md`](bench/results/RESULTS.md). Times are nanoseconds per message, the median of 5 runs of 2 s after a warm-up; lower is faster.
+Three programs decode and encode the same messages: this library, the Node `diameter` package 0.10.2 (the latest release, from 2020) and Go's `go-diameter` 4.6.0. The charts and tables below come from one run of `sh bench/run.sh` on an Apple M2 with one benchmark thread, and the full tables are in [`bench/results/RESULTS.md`](bench/results/RESULTS.md). Times are nanoseconds per message, the median of 5 runs of 2 s after a warm-up; lower is faster.
 
 **What is measured.** The messages are synthetic and seeded: 2,000 each of CER, DWR, S6a ULR, S6a ULA (3 APN configurations) and Gx CCR, 200 ULA with 30 APNs, and 20 messages of 64 KB made of AVPs that no dictionary knows (10,220 in all). Decode times a program turning wire bytes into its own message structure. Encode decodes once and then writes the messages out repeatedly. Only these two steps are timed; nothing touches a network.
 
@@ -84,6 +86,8 @@ Three programs decode and encode the same messages: this library, the Node `diam
 - The test messages avoid other AVPs where the three dictionaries might disagree, but I have not compared the dictionaries for every AVP.
 
 ### Decode
+
+![Decode time per message for Node, Go and Blood](docs/decode.svg)
 
 `Blood` reads the structure and leaves values in the buffer. `Blood + copy` also copies each string and octet value out, as the other two libraries do; compare them with that column. go-diameter decodes Grouped AVPs inside `ReadMessage`, so its column is the whole decode. Blood reuses one message object for the whole run, while Node and Go allocate per message.
 
@@ -100,6 +104,8 @@ Three programs decode and encode the same messages: this library, the Node `diam
 `Blood + copy` is still less work than the others: it copies strings and octets and reads Unsigned32 values, but it does not turn Integer32, Unsigned64, Address, Time or enumerated values into typed objects, which Node and Go do, and Node also converts enumerated values to names. The 64 KB row is built to hit Node's weak spot: its dictionary lookup scans all 2,611 entries for every unknown AVP, and it throws and swallows an `Error` for each one. Read it as a worst case, not a typical result.
 
 ### Encode
+
+![Encode time per message for Node, Go and Blood](docs/encode.svg)
 
 | Messages | Node | Go | Blood | Node / Blood | Go / Blood |
 |---|---|---|---|---|---|
@@ -165,7 +171,8 @@ These are mostly dissector coverage captures. They include odd cases, but they a
 diameter/           the library: codec.blood, api.blood, dict_data.blood (generated), tests
 diameter-bench/     the benchmark and check program (diameter_bench.main)
 diameter-example/   a small program that builds, decodes and reads a message
-bench/              corpus generators, Node and Go harnesses, run.sh, report.py, mutation_check.py, results
+bench/              corpus generators, Node and Go harnesses, run.sh, report.py, charts.py, mutation_check.py, results
+docs/               the logo and the two charts (`python3 bench/charts.py` redraws them from bench/results)
 bench/real/         the real-capture check
 ```
 

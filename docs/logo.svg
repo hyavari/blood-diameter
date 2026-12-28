@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 256 256" width="256" height="256" role="img" aria-labelledby="t">
+  <title id="t">blood-diameter: a blood drop with a circle and its diameter</title>
+  <defs>
+    <linearGradient id="g" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#d4243d"/>
+      <stop offset="1" stop-color="#7a0b1c"/>
+    </linearGradient>
+  </defs>
+  <!-- the drop -->
+  <path d="M128 14 C128 14 40 108 40 162 C40 210 79 244 128 244 C177 244 216 210 216 162 C216 108 128 14 128 14 Z" fill="url(#g)"/>
+  <!-- highlight -->
+  <path d="M80 110 C82 94 92 80 104 66" fill="none" stroke="#ffffff" stroke-opacity="0.35" stroke-width="8" stroke-linecap="round"/>
+  <!-- the circle and its diameter -->
+  <circle cx="128" cy="168" r="52" fill="none" stroke="#ffffff" stroke-width="7"/>
+  <line x1="84" y1="168" x2="172" y2="168" stroke="#ffffff" stroke-width="7" stroke-linecap="round"/>
+  <path d="M96 156 L80 168 L96 180" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M160 156 L176 168 L160 180" fill="none" stroke="#ffffff" stroke-width="7" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

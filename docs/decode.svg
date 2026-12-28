@@ -1,0 +1,87 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 900 611" width="900" height="611" role="img" aria-labelledby="t d">
+<title id="t">Decode: time per message</title><desc id="d">Node diameter 0.10.2, go-diameter 4.6.0 and blood-diameter, Apple M2, one thread</desc>
+<style>
+  .bg{fill:#ffffff} .fg{fill:#1f2328} .mut{fill:#59636e} .grid{stroke:#d1d9e0}
+  .node{fill:#8a8f98} .go{fill:#3b82c4} .blood{fill:#c8102e}
+  @media (prefers-color-scheme: dark){
+    .bg{fill:#0d1117} .fg{fill:#e6edf3} .mut{fill:#9198a1} .grid{stroke:#30363d}
+    .node{fill:#8b949e} .go{fill:#58a6ff} .blood{fill:#ff5266}
+  }
+  text{font-family:-apple-system,BlinkMacSystemFont,'Segoe UI',Helvetica,Arial,sans-serif}
+</style>
+<rect class="bg" width="900" height="611"/>
+<text class="fg" x="24" y="34" font-size="20" font-weight="600">Decode: time per message</text>
+<text class="mut" x="24" y="56" font-size="13">Node diameter 0.10.2, go-diameter 4.6.0 and blood-diameter, Apple M2, one thread</text>
+<rect class="node" x="190" y="64" width="12" height="12" rx="2"/>
+<text class="fg" x="208" y="75" font-size="12">Node</text>
+<rect class="go" x="262" y="64" width="12" height="12" rx="2"/>
+<text class="fg" x="280" y="75" font-size="12">Go</text>
+<rect class="blood" x="318" y="64" width="12" height="12" rx="2"/>
+<text class="fg" x="336" y="75" font-size="12">Blood, copying values out</text>
+<line class="grid" x1="190.0" y1="80" x2="190.0" y2="567" stroke-width="1"/>
+<text class="mut" x="190.0" y="585" font-size="11" text-anchor="middle">10 ns</text>
+<line class="grid" x1="271.5" y1="80" x2="271.5" y2="567" stroke-width="1"/>
+<text class="mut" x="271.5" y="585" font-size="11" text-anchor="middle">100 ns</text>
+<line class="grid" x1="353.0" y1="80" x2="353.0" y2="567" stroke-width="1"/>
+<text class="mut" x="353.0" y="585" font-size="11" text-anchor="middle">1.0 µs</text>
+<line class="grid" x1="434.5" y1="80" x2="434.5" y2="567" stroke-width="1"/>
+<text class="mut" x="434.5" y="585" font-size="11" text-anchor="middle">10.0 µs</text>
+<line class="grid" x1="516.0" y1="80" x2="516.0" y2="567" stroke-width="1"/>
+<text class="mut" x="516.0" y="585" font-size="11" text-anchor="middle">100.0 µs</text>
+<line class="grid" x1="597.4" y1="80" x2="597.4" y2="567" stroke-width="1"/>
+<text class="mut" x="597.4" y="585" font-size="11" text-anchor="middle">1.0 ms</text>
+<line class="grid" x1="678.9" y1="80" x2="678.9" y2="567" stroke-width="1"/>
+<text class="mut" x="678.9" y="585" font-size="11" text-anchor="middle">10.0 ms</text>
+<line class="grid" x1="760.4" y1="80" x2="760.4" y2="567" stroke-width="1"/>
+<text class="mut" x="760.4" y="585" font-size="11" text-anchor="middle">100.0 ms</text>
+<text class="mut" x="500" y="603" font-size="11" text-anchor="middle">time per message, log scale (shorter is faster)</text>
+<text class="fg" x="178" y="115.5" font-size="13" text-anchor="end">CER</text>
+<rect class="node" x="190" y="86" width="180.6" height="15" rx="2"/>
+<text class="fg" x="376.6" y="98" font-size="11">1.6 µs</text>
+<rect class="go" x="190" y="104" width="163.1" height="15" rx="2"/>
+<text class="fg" x="359.1" y="116" font-size="11">1.0 µs</text>
+<rect class="blood" x="190" y="122" width="87.0" height="15" rx="2"/>
+<text class="fg" x="283.0" y="134" font-size="11">117 ns</text>
+<text class="fg" x="178" y="182.5" font-size="13" text-anchor="end">DWR</text>
+<rect class="node" x="190" y="153" width="131.3" height="15" rx="2"/>
+<text class="fg" x="327.3" y="165" font-size="11">408 ns</text>
+<rect class="go" x="190" y="171" width="119.7" height="15" rx="2"/>
+<text class="fg" x="315.7" y="183" font-size="11">294 ns</text>
+<rect class="blood" x="190" y="189" width="59.7" height="15" rx="2"/>
+<text class="fg" x="255.7" y="201" font-size="11">54 ns</text>
+<text class="fg" x="178" y="249.5" font-size="13" text-anchor="end">S6a ULR</text>
+<rect class="node" x="190" y="220" width="187.7" height="15" rx="2"/>
+<text class="fg" x="383.7" y="232" font-size="11">2.0 µs</text>
+<rect class="go" x="190" y="238" width="161.9" height="15" rx="2"/>
+<text class="fg" x="357.9" y="250" font-size="11">971 ns</text>
+<rect class="blood" x="190" y="256" width="98.8" height="15" rx="2"/>
+<text class="fg" x="294.8" y="268" font-size="11">163 ns</text>
+<text class="fg" x="178" y="316.5" font-size="13" text-anchor="end">S6a ULA (3 APNs)</text>
+<rect class="node" x="190" y="287" width="246.8" height="15" rx="2"/>
+<text class="fg" x="442.8" y="299" font-size="11">10.7 µs</text>
+<rect class="go" x="190" y="305" width="225.0" height="15" rx="2"/>
+<text class="fg" x="421.0" y="317" font-size="11">5.8 µs</text>
+<rect class="blood" x="190" y="323" width="136.0" height="15" rx="2"/>
+<text class="fg" x="332.0" y="335" font-size="11">467 ns</text>
+<text class="fg" x="178" y="383.5" font-size="13" text-anchor="end">S6a ULA (30 APNs)</text>
+<rect class="node" x="190" y="354" width="317.8" height="15" rx="2"/>
+<text class="fg" x="513.8" y="366" font-size="11">79.5 µs</text>
+<rect class="go" x="190" y="372" width="297.8" height="15" rx="2"/>
+<text class="fg" x="493.8" y="384" font-size="11">45.1 µs</text>
+<rect class="blood" x="190" y="390" width="199.7" height="15" rx="2"/>
+<text class="fg" x="395.7" y="402" font-size="11">2.8 µs</text>
+<text class="fg" x="178" y="450.5" font-size="13" text-anchor="end">Gx CCR</text>
+<rect class="node" x="190" y="421" width="196.2" height="15" rx="2"/>
+<text class="fg" x="392.2" y="433" font-size="11">2.6 µs</text>
+<rect class="go" x="190" y="439" width="176.7" height="15" rx="2"/>
+<text class="fg" x="372.7" y="451" font-size="11">1.5 µs</text>
+<rect class="blood" x="190" y="457" width="101.3" height="15" rx="2"/>
+<text class="fg" x="297.3" y="469" font-size="11">175 ns</text>
+<text class="fg" x="178" y="517.5" font-size="13" text-anchor="end">64 KB of unknown AVPs</text>
+<rect class="node" x="190" y="488" width="575.7" height="15" rx="2"/>
+<text class="fg" x="771.7" y="500" font-size="11">115.9 ms</text>
+<rect class="go" x="190" y="506" width="404.9" height="15" rx="2"/>
+<text class="fg" x="600.9" y="518" font-size="11">929.7 µs</text>
+<rect class="blood" x="190" y="524" width="260.3" height="15" rx="2"/>
+<text class="fg" x="456.3" y="536" font-size="11">15.7 µs</text>
+</svg>
