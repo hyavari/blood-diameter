@@ -1,0 +1,91 @@
+namespace diameter_c
+
+fn sample_message() -> Vec<u8> fails { diameter.Error } {
+    let b = diameter.Builder.new(diameter.CMD_DEVICE_WATCHDOG, diameter.APP_BASE, diameter.MSG_REQUEST, 7, 9)
+    b.text(diameter.AVP_ORIGIN_HOST, 0, true, "peer.example.org")
+    b.text(diameter.AVP_ORIGIN_REALM, 0, true, "example.org")
+    b.finish()?
+}
+
+test "diam_decode writes the header and one record per AVP" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    let w = diam_decode(m, mut table)
+    assert w == (HEADER_WORDS + 2 * AVP_WORDS).to_i64()
+    assert table[0] == 0
+    assert table[2] == m.len().to_u32()
+    assert table[3] == diameter.CMD_DEVICE_WATCHDOG
+    assert table[5] == 7
+    assert table[6] == 9
+    assert table[8] == 2
+    // First AVP: Origin-Host (264), a UTF8String of 16 bytes, kind 2.
+    assert table[9] == 264
+    assert table[11] == 28
+    assert table[12] == 16
+    assert (table[14] >> 8) == 2
+}
+
+test "diam_decode reports a malformed message in the block status" {
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    let w = diam_decode(b"\x02\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", mut table)
+    assert w == HEADER_WORDS.to_i64()
+    assert table[0] == 4294967294
+    assert table[8] == 0
+}
+
+test "diam_decode returns -7 when the table is too small and writes nothing" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(10, 1u32)
+    assert diam_decode(m, mut table) == -7
+    assert table[0] == 1
+}
+
+test "diam_decode_batch decodes every message and goes on after a bad one" {
+    let m = sample_message()?
+    let w = std.bytes.Writer.new()
+    for i in 0..3 {
+        w.push_u32_be(m.len().to_u32())
+        w.push_bytes(m)
+        if i == 1 {
+            // A bad message between two good ones: wrong version.
+            let bad = m.clone()
+            bad[0] = 9
+            w.push_u32_be(bad.len().to_u32())
+            w.push_bytes(bad)
+        }
+    }
+    let buf = w.into_vec()
+    let table: Vec<u32> = Vec.filled(512, 0u32)
+    let words = diam_decode_batch(buf, mut table)
+    let good: u64 = HEADER_WORDS + 2 * AVP_WORDS
+    assert words == (good * 3 + HEADER_WORDS).to_i64()
+    assert table[0] == 0
+    assert table[good] == 0
+    assert table[good + good] == 4294967294
+    assert table[good + good + HEADER_WORDS] == 0
+    assert table[good + good + HEADER_WORDS + 8] == 2
+}
+
+test "diam_decode_batch refuses a length prefix that runs past the buffer" {
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode_batch(b"\x00\x00\x01\x00abc", mut table) == -8
+}
+
+test "diam_avp_name and diam_avp_key agree" {
+    let out: Vec<u8> = Vec.filled(64, 0u8)
+    let n = diam_avp_name(0, 264, mut out)
+    assert n == 11
+    assert out.slice(0, 11) == b"Origin-Host"
+    let key: Vec<u32> = Vec.filled(2, 0u32)
+    assert diam_avp_key(b"Origin-Host", mut key) == 1
+    assert key[0] == 0
+    assert key[1] == 264
+    assert diam_avp_key(b"No-Such-Avp", mut key) == 0
+    assert diam_avp_name(0, 4000000, mut out) == 0
+    let small: Vec<u8> = Vec.filled(3, 0u8)
+    assert diam_avp_name(0, 264, mut small) == -7
+}
+
+test "diam_noop adds one" {
+    assert diam_noop(41) == 42
+}

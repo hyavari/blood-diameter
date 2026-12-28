@@ -1,0 +1,7 @@
+{"impl":"blood-diameter-c","file":"corpus/cer.bin","messages":2000,"avgBytes":248,"emptyCallNs":4.8,"singleDecodeNsPerMsg":119,"batchDecodeNsPerMsg":82,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"corpus/dwr.bin","messages":2000,"avgBytes":116,"emptyCallNs":4.8,"singleDecodeNsPerMsg":56,"batchDecodeNsPerMsg":18,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"corpus/ulr.bin","messages":2000,"avgBytes":311,"emptyCallNs":4.8,"singleDecodeNsPerMsg":105,"batchDecodeNsPerMsg":65,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"corpus/ula.bin","messages":2000,"avgBytes":960,"emptyCallNs":4.8,"singleDecodeNsPerMsg":430,"batchDecodeNsPerMsg":392,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"corpus/ula_big.bin","messages":200,"avgBytes":6238,"emptyCallNs":4.9,"singleDecodeNsPerMsg":3287,"batchDecodeNsPerMsg":2798,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"corpus/ccr.bin","messages":2000,"avgBytes":363,"emptyCallNs":4.7,"singleDecodeNsPerMsg":139,"batchDecodeNsPerMsg":104,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"corpus/unknown64k.bin","messages":20,"avgBytes":65509,"emptyCallNs":4.9,"singleDecodeNsPerMsg":19270,"batchDecodeNsPerMsg":17813,"runs":5,"sink":0}

@@ -1,0 +1,139 @@
+namespace diameter_c
+
+// A C interface to the decoder. Every function takes buffers the caller owns and returns a number;
+// nothing is allocated for the caller to free.
+//
+// Decoded messages are written as blocks of 32-bit words into a table the caller provides.
+//
+// Block header (9 words):  status, msg_off, msg_len, command, app_id, hop_by_hop, end_to_end, flags, n_avps
+// then n_avps records (6 words each):  code, vendor, data_off, data_len, end, flags | kind << 8
+//
+// `msg_off` and `data_off` are byte offsets in the caller's input buffer. `end` is the index of the AVP
+// after this one and its children, counting from the first AVP of the block. `status` is 0, or a negative
+// error code and then n_avps is 0.
+
+pub const HEADER_WORDS: u64 = 9
+pub const AVP_WORDS: u64 = 6
+
+// Error codes: the same set as the library's Error, as negative numbers.
+//  -1 truncated  -2 bad version  -3 bad length  -4 bad AVP  -5 nesting too deep  -6 too long
+//  -7 the table is too small  -8 the length prefix of a batch message is wrong
+
+fn code_of(e: diameter.Error) -> i64 {
+    match e {
+        .Truncated => -1,
+        .BadVersion => -2,
+        .BadLength => -3,
+        .BadAvp => -4,
+        .TooDeep => -5,
+        .TooLong => -6,
+    }
+}
+
+/// Write one decoded message into `table` at word `at`. Returns the new word position, or a negative
+/// code when the table cannot hold the block (nothing is written then).
+fn write_block(m: [u8], msg_off: u64, msg: diameter.Message, status: i64, mut table: [u32], at: u64) -> i64 {
+    let n: u64 = if status == 0 { msg.avps.len() } else { 0 }
+    let need: u64 = HEADER_WORDS + n * AVP_WORDS
+    if at + need > table.len() {
+        return -7
+    }
+    table[at] = (status & 4294967295).to_u32()
+    table[at + 1] = msg_off.to_u32()
+    table[at + 2] = m.len().to_u32()
+    table[at + 3] = if status == 0 { msg.command } else { 0 }
+    table[at + 4] = if status == 0 { msg.app_id } else { 0 }
+    table[at + 5] = if status == 0 { msg.hop_by_hop } else { 0 }
+    table[at + 6] = if status == 0 { msg.end_to_end } else { 0 }
+    table[at + 7] = if status == 0 { msg.flags.to_u32() } else { 0 }
+    table[at + 8] = n.to_u32()
+    let w: u64 = at + HEADER_WORDS
+    for i in 0..n {
+        let a = msg.avps[i]
+        table[w] = a.code
+        table[w + 1] = a.vendor
+        table[w + 2] = msg_off.to_u32() + a.off
+        table[w + 3] = a.len
+        table[w + 4] = a.end
+        table[w + 5] = a.flags.to_u32() | (a.kind.to_u32() << 8)
+        w += AVP_WORDS
+    }
+    (at + need).to_i64()
+}
+
+/// Nothing: lets a caller measure the cost of crossing into the library.
+@export("diam_noop")
+pub fn diam_noop(x: u64) -> u64 {
+    x + 1
+}
+
+/// Decode one message. Returns the number of words written to `table`, or a negative code.
+/// A message that does not decode still gets a block with its error in `status`.
+@export("diam_decode")
+pub fn diam_decode(msg: [u8], mut table: [u32]) -> i64 {
+    let m = diameter.Message.new()
+    let r = try diameter.decode(msg, mut m)
+    if r is .Err(e) {
+        return write_block(msg, 0, m, code_of(e), mut table, 0)
+    }
+    write_block(msg, 0, m, 0, mut table, 0)
+}
+
+/// Decode a batch: `buf` holds messages, each preceded by its length as 4 bytes, big endian. One message
+/// object is reused for the whole batch. Returns the number of words written, or a negative code. A message
+/// that does not decode gets a block with its error in `status`, and the batch goes on.
+@export("diam_decode_batch")
+pub fn diam_decode_batch(buf: [u8], mut table: [u32]) -> i64 {
+    let m = diameter.Message.new()
+    let at: u64 = 0
+    let off: u64 = 0
+    while off + 4 <= buf.len() {
+        let n: u64 = diameter.be32(buf, off).to_u64()
+        if off + 4 + n > buf.len() {
+            return -8
+        }
+        let one: [u8] = buf[off + 4..off + 4 + n]
+        let r = try diameter.decode(one, mut m)
+        let status: i64 = if r is .Err(e) { code_of(e) } else { 0 }
+        let next: i64 = write_block(one, off + 4, m, status, mut table, at)
+        if next < 0 {
+            return next
+        }
+        at = next.to_u64()
+        off += 4 + n
+    }
+    at.to_i64()
+}
+
+/// The dictionary name of an AVP, written to `out` (not NUL-terminated). Returns its length, 0 when the
+/// AVP is unknown, or -7 when `out` is too small.
+@export("diam_avp_name")
+pub fn diam_avp_name(vendor: u32, code: u32, mut out: [u8]) -> i64 {
+    let name = diameter.avp_name(vendor, code)
+    if name is .Some(s) {
+        let b: [u8] = s
+        if b.len() > out.len() {
+            return -7
+        }
+        for i in 0..b.len() {
+            out[i] = b[i]
+        }
+        return b.len().to_i64()
+    }
+    0
+}
+
+/// The vendor and code for a dictionary name, written to `out[0]` and `out[1]`. Returns 1 when found, 0 when not.
+@export("diam_avp_key")
+pub fn diam_avp_key(name: [u8], mut out: [u32]) -> i64 {
+    let s = try std.text.from_utf8_slice(name)
+    if s is .Ok(text) {
+        let k = diameter.avp_key(text)
+        if k is .Some(key) {
+            out[0] = key.vendor
+            out[1] = key.code
+            return 1
+        }
+    }
+    0
+}

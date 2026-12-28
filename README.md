@@ -130,6 +130,44 @@ It needs Blood 0.0.25, Node 20 or newer, Go (tested with 1.26), Python 3, `timeo
 
 What the numbers do not show: one machine, synthetic messages, a single thread (Go's garbage collector and V8's helper threads still use other cores), and nothing about your own traffic.
 
+## C library
+
+`diameter-c/` exports the decoder as a C library, so C, C++, Rust, Go or Python programs (and Node, through an FFI package) can use it. Build a shared library and its header:
+
+```sh
+blood build diameter_c --emit cdylib --emit-header diameter.h -o libdiameter.dylib   # .so on Linux
+```
+
+Every function takes buffers the caller owns and returns a number; nothing is allocated for the caller to free.
+
+| | |
+|---|---|
+| `diam_decode(msg, len, table, table_len)` | Decode one message into a table of 32-bit words. Returns the words written, or a negative error code. |
+| `diam_decode_batch(buf, len, table, table_len)` | Decode many messages, each preceded by its length as 4 bytes, in one call. One message object is reused for the batch, and a bad message gets an error status and the batch goes on. |
+| `diam_avp_name(vendor, code, out, out_len)` / `diam_avp_key(name, len, out, out_len)` | Dictionary name for a (vendor, code), and the reverse. |
+| `diam_noop(x)` | Does nothing, so you can time a call. |
+
+The table holds, for each message, a block of 9 header words (status, offset and length of the message, command, application id, hop-by-hop id, end-to-end id, flags, AVP count) followed by 6 words per AVP (code, vendor, data offset, data length, index of the next AVP after it and its children, and flags with the type in the second byte). Offsets point into your input buffer, so no value is copied. The layout is written out at the top of [`diameter-c/c_api.blood`](diameter-c/c_api.blood), and [`bench/c/ctest.c`](bench/c/ctest.c) is a C program that uses it.
+
+Time per message in nanoseconds, from a C program calling the shared library (Apple M2, median of 5 runs of 2 s, one thread). "Single" is one call per message, "batch" one call for the whole set. Both include writing the table. An empty call costs **4.8 ns**.
+
+| Messages | Node | Go | In Blood (no table) | C, single calls | C, one batch |
+|---|---|---|---|---|---|
+| CER | 1,643 | 1,004 | 63 | 119 | 82 |
+| DWR | 408 | 294 | 13 | 56 | 18 |
+| S6a ULR | 2,011 | 971 | 50 | 105 | 65 |
+| S6a ULA, 3 APNs | 10,687 | 5,762 | 299 | 430 | 392 |
+| S6a ULA, 30 APNs | 79,487 | 45,117 | 2,152 | 3,287 | 2,798 |
+| Gx CCR | 2,556 | 1,474 | 83 | 139 | 104 |
+| 64 KB of unknown AVPs | 115,948,267 | 929,740 | 14,114 | 19,270 | 17,813 |
+
+What this shows and does not show:
+
+- The boundary itself is cheap: a call costs about 5 ns. A single call per message costs 30 to 100 ns more than decoding inside Blood, mostly because each call builds a fresh message object and writes the table; one batch call per set gets most of that back (DWR: 56 ns single, 18 ns batch).
+- Reading a value is free for a C caller: it reads the bytes in place. The Node and Go columns build strings and objects as part of decoding, so a C program that needs every value as a separate allocated string would pay for that itself.
+- A C program built on the library gives the same fingerprint as Node, Go and the Blood harness on every one of the 10,220 messages (`sh bench/c/run.sh` checks this before timing).
+- macOS on Apple silicon only. I have not built or run the library on Linux, I have not measured it from several threads, and I have not timed calls from Node. The Blood runtime keeps per-thread state, and a thread that calls in from outside Blood has to call `blood_thread_enter` first (the generated header documents it).
+
 ## Bad input
 
 2,599 seeded malformed messages (truncations, byte flips, lying lengths, nesting up to 2,000 levels, 30,000 to 60,000 tiny AVPs, empty input). Node was run one message per process with a 128 MB heap limit and a 20 s timeout, because a crash ends the process. Go and Blood decoded the whole set in one process.
@@ -146,7 +184,7 @@ The Node failures come from an AVP whose length field is 0: the decoder advances
 
 ## Tests
 
-- 59 tests: 58 in the library and 1 in the example.
+- 66 tests: 65 in the libraries (7 of them for the C interface) and 1 in the example.
 - For truncated input, every prefix of a sample message and every byte of it set to each of five values (0, 1, 7, 128, 255) must decode safely. A fuzz property (`blood test --fuzz`) draws random changes to the sample, and one more draws random byte strings. The latest fuzz run is in [`bench/results/fuzz.md`](bench/results/fuzz.md).
 - A mutation check ([`bench/mutation_check.py`](bench/mutation_check.py)) breaks the decoder, encoder, builder and name lookup in 16 ways in a scratch copy, and every break fails at least one test ([`bench/results/mutation-check.md`](bench/results/mutation-check.md)).
 - Two blind reviews of earlier versions found, among other things, a trap in the name lookup for an AVP with code 0, a missing check on Grouped AVP lengths, missing size checks on Time and Application-Id AVPs, and a partial output left behind when `encode` fails. Each is fixed and has a test.
@@ -171,6 +209,7 @@ These are mostly dissector coverage captures. They include odd cases, but they a
 diameter/           the library: codec.blood, api.blood, dict_data.blood (generated), tests
 diameter-bench/     the benchmark and check program (diameter_bench.main)
 diameter-example/   a small program that builds, decodes and reads a message
+diameter-c/         the C interface (diameter_c): exported decode functions and their tests
 bench/              corpus generators, Node and Go harnesses, run.sh, report.py, charts.py, mutation_check.py, results
 docs/               the logo and the two charts (`python3 bench/charts.py` redraws them from bench/results)
 bench/real/         the real-capture check

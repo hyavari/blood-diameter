@@ -1,0 +1,9 @@
+Package {
+    name: "diameter_c"
+    version: "0.1.0"
+    deps: [
+        Dep { name: "diameter", caps: [] }
+    ]
+    caps: []
+    ffi: Ffi { symbols: ["diam_noop", "diam_decode", "diam_decode_batch", "diam_avp_name", "diam_avp_key"] }
+}
