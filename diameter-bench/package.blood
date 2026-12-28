@@ -1,0 +1,8 @@
+Package {
+    name: "diameter_bench"
+    version: "0.1.0"
+    entry: "diameter_bench.main"
+    deps: [
+        Dep { name: "diameter", source: .Path { path: "../diameter" } }
+    ]
+}

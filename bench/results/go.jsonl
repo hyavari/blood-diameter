@@ -1,0 +1,7 @@
+{"impl":"go-diameter-4.6.0","file":"corpus/cer.bin","messages":2000,"avgBytes":244,"medianMsgPerSec":995083,"medianNsPerMsg":1004,"medianMBps":242.8,"minMsgPerSec":818075,"maxMsgPerSec":1032895,"runs":5,"sink":0}
+{"impl":"go-diameter-4.6.0","file":"corpus/dwr.bin","messages":2000,"avgBytes":112,"medianMsgPerSec":3397802,"medianNsPerMsg":294,"medianMBps":380.6,"minMsgPerSec":2649908,"maxMsgPerSec":3504273,"runs":5,"sink":0}
+{"impl":"go-diameter-4.6.0","file":"corpus/ulr.bin","messages":2000,"avgBytes":307,"medianMsgPerSec":1029538,"medianNsPerMsg":971,"medianMBps":316.7,"minMsgPerSec":892690,"maxMsgPerSec":1104821,"runs":5,"sink":0}
+{"impl":"go-diameter-4.6.0","file":"corpus/ula.bin","messages":2000,"avgBytes":956,"medianMsgPerSec":173540,"medianNsPerMsg":5762,"medianMBps":166.0,"minMsgPerSec":167247,"maxMsgPerSec":173793,"runs":5,"sink":0}
+{"impl":"go-diameter-4.6.0","file":"corpus/ula_big.bin","messages":200,"avgBytes":6234,"medianMsgPerSec":22164,"medianNsPerMsg":45117,"medianMBps":138.2,"minMsgPerSec":21763,"maxMsgPerSec":22245,"runs":5,"sink":0}
+{"impl":"go-diameter-4.6.0","file":"corpus/ccr.bin","messages":2000,"avgBytes":359,"medianMsgPerSec":678251,"medianNsPerMsg":1474,"medianMBps":243.8,"minMsgPerSec":617586,"maxMsgPerSec":740457,"runs":5,"sink":0}
+{"impl":"go-diameter-4.6.0","file":"corpus/unknown64k.bin","messages":20,"avgBytes":65505,"medianMsgPerSec":1075,"medianNsPerMsg":929740,"medianMBps":70.5,"minMsgPerSec":1006,"maxMsgPerSec":1143,"runs":5,"sink":8}

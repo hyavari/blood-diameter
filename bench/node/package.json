@@ -1,0 +1,2 @@
+{ "name": "diameter-bench-node", "private": true, "version": "0.0.0",
+  "dependencies": { "diameter": "0.10.2" } }

@@ -1,0 +1,86 @@
+namespace diameter
+
+fn avp_u32(code: u32, v: u32, mandatory: bool) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_be(code)
+    w.push_u8(if mandatory { 64 } else { 0 })
+    w.push_u8(0)
+    w.push_u8(0)
+    w.push_u8(12)
+    w.push_u32_be(v)
+    w.into_vec()
+}
+
+fn wrap(cmd: u32, body: [u8]) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u8(1)
+    let total: u32 = (20 + body.len()).to_u32()
+    w.push_u8((total >> 16).to_u8())
+    w.push_u8((total >> 8).to_u8())
+    w.push_u8(total.to_u8())
+    w.push_u8(128)
+    w.push_u8((cmd >> 16).to_u8())
+    w.push_u8((cmd >> 8).to_u8())
+    w.push_u8(cmd.to_u8())
+    w.push_u32_be(0)
+    w.push_u32_be(1)
+    w.push_u32_be(2)
+    w.push_bytes(body)
+    w.into_vec()
+}
+
+test "decodes one Unsigned32 AVP" {
+    // Vendor-Id (266) is Unsigned32 in the dictionary.
+    let m = wrap(257, avp_u32(266, 10415, true))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.command == 257
+    assert msg.avps.len() == 1
+    assert msg.avps[0].code == 266
+    assert msg.avps[0].kind == KIND_U32
+    assert msg.avps[0].u32_value(m) == 10415
+    assert digest(m, msg) == 1 + 10415
+}
+
+test "rejects a short buffer" {
+    let msg = Message.new()
+    let r = try decode(b"\x01\x00\x00", mut msg)
+    assert r.is_err()
+}
+
+test "an unknown AVP without the Mandatory bit is kept" {
+    let m = wrap(257, avp_u32(4000000, 7, false))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 1
+    assert msg.avps[0].kind == KIND_UNKNOWN
+}
+
+test "an unknown mandatory AVP decodes and is reported" {
+    let m = wrap(257, avp_u32(4000000, 7, true))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 1
+    assert msg.avps[0].kind == KIND_UNKNOWN
+    assert msg.unsupported_mandatory().unwrap_or(99) == 0
+}
+
+test "an unknown AVP without the Mandatory bit is not reported" {
+    let m = wrap(257, avp_u32(4000000, 7, false))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.unsupported_mandatory().is_none()
+}
+
+fn encoded(buf: [u8], msg: Message) -> Vec<u8> fails { Error } {
+    let out = std.bytes.Bytes.new()
+    encode(buf, msg, mut out)?
+    out.into_vec()
+}
+
+test "a decoded message encodes back to the same bytes" {
+    let m = wrap(257, avp_u32(266, 10415, true))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert encoded(m, msg)? == m
+}

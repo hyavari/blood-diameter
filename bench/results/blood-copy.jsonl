@@ -1,0 +1,7 @@
+{"impl":"blood-diameter+copy","file":"corpus/cer.bin","messages":2000,"avgBytes":244,"medianMsgPerSec":8508236,"medianNsPerMsg":117,"medianMBps":2076,"minMsgPerSec":8017873,"maxMsgPerSec":8837733,"runs":5}
+{"impl":"blood-diameter+copy","file":"corpus/dwr.bin","messages":2000,"avgBytes":112,"medianMsgPerSec":18410223,"medianNsPerMsg":54,"medianMBps":2061,"minMsgPerSec":17942479,"maxMsgPerSec":19458072,"runs":5}
+{"impl":"blood-diameter+copy","file":"corpus/ulr.bin","messages":2000,"avgBytes":307,"medianMsgPerSec":6112254,"medianNsPerMsg":163,"medianMBps":1880,"minMsgPerSec":5658759,"maxMsgPerSec":6147697,"runs":5}
+{"impl":"blood-diameter+copy","file":"corpus/ula.bin","messages":2000,"avgBytes":956,"medianMsgPerSec":2141042,"medianNsPerMsg":467,"medianMBps":2048,"minMsgPerSec":2027385,"maxMsgPerSec":2196676,"runs":5}
+{"impl":"blood-diameter+copy","file":"corpus/ula_big.bin","messages":200,"avgBytes":6234,"medianMsgPerSec":353966,"medianNsPerMsg":2825,"medianMBps":2206,"minMsgPerSec":347759,"maxMsgPerSec":356113,"runs":5}
+{"impl":"blood-diameter+copy","file":"corpus/ccr.bin","messages":2000,"avgBytes":359,"medianMsgPerSec":5687513,"medianNsPerMsg":175,"medianMBps":2044,"minMsgPerSec":5213760,"maxMsgPerSec":5702162,"runs":5}
+{"impl":"blood-diameter+copy","file":"corpus/unknown64k.bin","messages":20,"avgBytes":65505,"medianMsgPerSec":63849,"medianNsPerMsg":15661,"medianMBps":4182,"minMsgPerSec":62248,"maxMsgPerSec":66729,"runs":5}

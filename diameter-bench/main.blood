@@ -1,0 +1,353 @@
+namespace diameter_bench
+
+// Benchmark driver.
+//   diameter verify <corpus.bin>                    print "<command> <digest>" per message
+//   diameter bench  <corpus.bin> [secs=2] [runs=5]  decode throughput, median of runs
+// A corpus file holds messages as [u32 big-endian length][message].
+
+struct Corpus {
+    data: Vec<u8>
+    starts: Vec<u64>
+    lens: Vec<u64>
+}
+
+fn load(path: str) -> Corpus needs { std.sys.Fs } fails { std.sys.IoError } {
+    let data: Vec<u8> = std.sys.Fs.read(path)?
+    let starts: Vec<u64> = Vec.new()
+    let lens: Vec<u64> = Vec.new()
+    let at: u64 = 0
+    while at + 4 <= data.len() {
+        let n: u64 = diameter.be32(data, at).to_u64()
+        starts.push(at + 4)
+        lens.push(n)
+        at += 4 + n
+    }
+    Corpus { data, starts, lens }
+}
+
+/// FNV-1a (32 bit) over a canonical byte stream, the same in the Node and Go harnesses:
+/// header ids, then each AVP in document order with its vendor and code (a single marker byte for an AVP
+/// the dictionary does not know, because the Node library drops its code), the value of an Unsigned32, the length and bytes of a string or
+/// octet value, and 0xB1 / 0xB2 around the children of a group.
+struct Fp {
+    h: u32
+}
+
+@overflow(wrap)
+fn Fp.byte(mut f: Fp, b: u8) {
+    f.h = (f.h ^ b.to_u32()) * 16777619
+}
+
+fn Fp.u32(mut f: Fp, v: u32) {
+    f.byte((v >> 24).to_u8())
+    f.byte((v >> 16).to_u8())
+    f.byte((v >> 8).to_u8())
+    f.byte(v.to_u8())
+}
+
+fn fingerprint(buf: [u8], msg: diameter.Message) -> u32 {
+    let f = Fp { h: 2166136261 }
+    f.u32(msg.command)
+    f.u32(msg.app_id)
+    f.u32(msg.hop_by_hop)
+    f.u32(msg.end_to_end)
+    let open: Vec<u32> = Vec.new()
+    for i in 0..msg.avps.len() {
+        while open.len() > 0 && open[open.len() - 1].to_u64() == i {
+            f.byte(178)
+            let _ = open.pop() catch { _ => 0 }
+        }
+        let a = msg.avps[i]
+        if a.kind == diameter.KIND_UNKNOWN {
+            f.byte(162)
+            continue
+        }
+        f.byte(161)
+        f.u32(a.vendor)
+        f.u32(a.code)
+        if a.kind == diameter.KIND_GROUPED {
+            f.byte(177)
+            open.push(a.end)
+        } else if a.kind == diameter.KIND_U32 {
+            f.u32(a.as_u32(buf).unwrap_or(0))
+        } else if a.kind == diameter.KIND_UTF8 || a.kind == diameter.KIND_OCTETS {
+            f.u32(a.len)
+            let d: [u8] = a.as_bytes(buf)
+            for k in 0..d.len() {
+                f.byte(d[k])
+            }
+        }
+    }
+    while open.len() > 0 {
+        f.byte(178)
+        let _ = open.pop() catch { _ => 0 }
+    }
+    f.h
+}
+
+fn pass(c: Corpus, mut msg: diameter.Message) -> u64 {
+    let sink: u64 = 0
+    for i in 0..c.starts.len() {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        let r = try diameter.decode(m, mut msg)
+        if r.is_ok() {
+            sink += msg.avps.len()
+        }
+    }
+    sink
+}
+
+/// Decode, then copy every string and octet value out of the input into an owned
+/// value (as the Node and Go libraries do), and read every Unsigned32.
+fn pass_full(c: Corpus, mut msg: diameter.Message) -> u64 {
+    let sink: u64 = 0
+    for i in 0..c.starts.len() {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        let r = try diameter.decode(m, mut msg)
+        if r.is_ok() {
+            for a in msg.avps.view_of() {
+                sink += 1
+                if a.kind == diameter.KIND_U32 {
+                    sink += a.u32_value(m).to_u64()
+                } else if a.kind == diameter.KIND_UTF8 {
+                    let t = try std.text.from_utf8_slice(m[a.off.to_u64()..a.off.to_u64() + a.len.to_u64()])
+                    if t.is_ok() {
+                        sink += t.ok().unwrap_or("").len()
+                    }
+                } else if a.kind == diameter.KIND_OCTETS {
+                    let v = std.bytes.Bytes.with_capacity(a.len.to_u64())
+                    v.push_bytes(m[a.off.to_u64()..a.off.to_u64() + a.len.to_u64()])
+                    sink += v.len()
+                }
+            }
+        }
+    }
+    sink
+}
+
+fn run_pass(c: Corpus, mut msg: diameter.Message, full: bool) -> u64 {
+    if full { pass_full(c, mut msg) } else { pass(c, mut msg) }
+}
+
+fn bench(path: str, secs: u64, runs: u64, full: bool) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = load(path)?
+    let msg = diameter.Message.new()
+    let n: u64 = c.starts.len()
+    let bytes: u64 = 0
+    for i in 0..n {
+        bytes += c.lens[i]
+    }
+    // warm-up
+    run_pass(c, mut msg, full).black_box()
+    run_pass(c, mut msg, full).black_box()
+    let rates: Vec<u64> = Vec.new()
+    for _ in 0..runs {
+        let count: u64 = 0
+        let sink: u64 = 0
+        let t0: u64 = std.perf.now_ns()
+        let t1: u64 = t0
+        while t1 - t0 < secs * 1000000000 {
+            sink += run_pass(c, mut msg, full)
+            count += n
+            t1 = std.perf.now_ns()
+        }
+        sink.black_box()
+        let el: u64 = t1 - t0
+        rates.push(count * 1000000000 / el)
+    }
+    let order: Vec<u64> = rates.clone()
+    order.sort()
+    let med: u64 = order[order.len() / 2]
+    let med_ns: u64 = 1000000000 / med
+    let impl: str = if full { "blood-diameter+copy" } else { "blood-diameter" }
+    let line = "{\"impl\":\"$impl\",\"file\":\"$path\",\"messages\":$n,\"avgBytes\":${bytes / n},\"medianMsgPerSec\":$med,\"medianNsPerMsg\":$med_ns,\"medianMBps\":${med * bytes / n / 1000000},\"minMsgPerSec\":${order[0]},\"maxMsgPerSec\":${order[order.len() - 1]},\"runs\":$runs}\n"
+    std.sys.Stdio.write_out(line)?
+    0
+}
+
+fn verify(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = load(path)?
+    let msg = diameter.Message.new()
+    let out = std.bytes.Bytes.new()
+    for i in 0..c.starts.len() {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        try {
+            diameter.decode(m, mut msg)?
+            out.push_u64(msg.command.to_u64())
+            out.push_byte(' ')
+            out.push_u64(fingerprint(m, msg).to_u64())
+        } catch {
+            _ => out.push_str("ERROR"),
+        }
+        out.push_byte('\n')
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// Decode each message, encode it again and count the messages whose bytes are unchanged.
+fn roundtrip(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = load(path)?
+    let msg = diameter.Message.new()
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let same: u64 = 0
+    for i in 0..c.starts.len() {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        let r = try diameter.decode(m, mut msg)
+        if r.is_ok() {
+            out.clear()
+            let w = try diameter.encode(m, msg, mut out)
+            if w.is_ok() && out.view_of() == m {
+                same += 1
+            }
+        }
+    }
+    std.sys.Stdio.write_out("{\"impl\":\"blood-diameter\",\"file\":\"$path\",\"messages\":${c.starts.len()},\"identical\":$same}\n")?
+    0
+}
+
+/// Encode throughput: the messages are decoded once, then written out repeatedly.
+fn bench_encode(path: str, secs: u64, runs: u64) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = load(path)?
+    let n: u64 = c.starts.len()
+    let msgs: Vec<diameter.Message> = Vec.new()
+    let bytes: u64 = 0
+    for i in 0..n {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        let msg = diameter.Message.new()
+        let r = try diameter.decode(m, mut msg)
+        if r.is_err() {
+            std.sys.Stdio.eprintln("bench-encode: a message in the corpus does not decode")
+            return 2
+        }
+        msgs.push(msg)
+        bytes += c.lens[i]
+    }
+    let out = std.bytes.Bytes.with_capacity(1 << 20)
+    let rates: Vec<u64> = Vec.new()
+    let sink: u64 = 0
+    for run in 0..(runs + 1) {
+        let count: u64 = 0
+        let t0: u64 = std.perf.now_ns()
+        let t1: u64 = t0
+        while t1 - t0 < secs * 1000000000 {
+            for i in 0..n {
+                let s = c.starts[i]
+                let m: [u8] = c.data[s..s + c.lens[i]]
+                out.clear()
+                diameter.encode(m, msgs[i], mut out) catch { _ => () }
+                sink += out.len()
+            }
+            count += n
+            t1 = std.perf.now_ns()
+        }
+        if run > 0 {
+            rates.push(count * 1000000000 / (t1 - t0))
+        }
+    }
+    sink.black_box()
+    let order: Vec<u64> = rates.clone()
+    order.sort()
+    let med: u64 = order[order.len() / 2]
+    std.sys.Stdio.write_out("{\"impl\":\"blood-diameter\",\"op\":\"encode\",\"file\":\"$path\",\"messages\":$n,\"avgBytes\":${bytes / n},\"medianMsgPerSec\":$med,\"medianNsPerMsg\":${1000000000 / med},\"minMsgPerSec\":${order[0]},\"maxMsgPerSec\":${order[order.len() - 1]},\"runs\":$runs}\n")?
+    0
+}
+
+/// For each message print: command, application id, hop-by-hop id, end-to-end id, the
+/// AVP codes in document order (children after their group), and whether re-encoding
+/// gives the same bytes. A message that does not decode prints ERROR.
+fn dump(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = load(path)?
+    let msg = diameter.Message.new()
+    let out = std.bytes.Bytes.new()
+    let again = std.bytes.Bytes.with_capacity(1 << 16)
+    for i in 0..c.starts.len() {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        let r = try diameter.decode(m, mut msg)
+        if r.is_err() {
+            out.push_str("ERROR\n")
+        } else {
+            out.push_u64(msg.command.to_u64())
+            out.push_byte(' ')
+            out.push_u64(msg.app_id.to_u64())
+            out.push_byte(' ')
+            out.push_u64(msg.hop_by_hop.to_u64())
+            out.push_byte(' ')
+            out.push_u64(msg.end_to_end.to_u64())
+            out.push_byte(' ')
+            for a in msg.avps.view_of() {
+                out.push_u64(a.code.to_u64())
+                out.push_byte(',')
+            }
+            out.push_byte(' ')
+            again.clear()
+            let w = try diameter.encode(m, msg, mut again)
+            out.push_str(if w.is_ok() && again.view_of() == m { "RT" } else { "DIFF" })
+            out.push_byte('\n')
+        }
+    }
+    std.sys.Stdio.write_out(out)?
+    0
+}
+
+/// Decode every message in a (possibly malformed) corpus and report how many were
+/// accepted and refused, and the slowest single message.
+fn robust(path: str) -> u8 needs { std.sys.Fs, std.sys.Stdio } fails { std.sys.IoError } {
+    let c = load(path)?
+    let msg = diameter.Message.new()
+    let ok: u64 = 0
+    let bad: u64 = 0
+    let worst: u64 = 0
+    for i in 0..c.starts.len() {
+        let s = c.starts[i]
+        let m: [u8] = c.data[s..s + c.lens[i]]
+        let t0: u64 = std.perf.now_ns()
+        let r = try diameter.decode(m, mut msg)
+        let dt: u64 = std.perf.now_ns() - t0
+        if dt > worst {
+            worst = dt
+        }
+        if r.is_ok() {
+            ok += 1
+        } else {
+            bad += 1
+        }
+    }
+    std.sys.Stdio.write_out("{\"impl\":\"blood-diameter\",\"messages\":${c.starts.len()},\"accepted\":$ok,\"refused\":$bad,\"worstMsUs\":${worst / 1000}}\n")?
+    0
+}
+
+pub fn main() -> u8 needs { std.sys.Env, std.sys.Fs, std.sys.Stdio } {
+    try {
+        let a = std.os.args()
+        if a.len() < 2 {
+            std.sys.Stdio.eprintln("usage: diameter verify|bench <corpus.bin> [secs] [runs]")
+            return 2
+        }
+        if a[0] == "verify" {
+            verify(a[1])?
+        } else if a[0] == "dump" {
+            dump(a[1])?
+        } else if a[0] == "roundtrip" {
+            roundtrip(a[1])?
+        } else if a[0] == "bench-encode" {
+            let secs: u64 = if a.len() > 2 { std.num.parse_u64(a[2])? } else { 2 }
+            let runs: u64 = if a.len() > 3 { std.num.parse_u64(a[3])? } else { 5 }
+            bench_encode(a[1], secs, runs)?
+        } else if a[0] == "robust" {
+            robust(a[1])?
+        } else {
+            let secs: u64 = if a.len() > 2 { std.num.parse_u64(a[2])? } else { 2 }
+            let runs: u64 = if a.len() > 3 { std.num.parse_u64(a[3])? } else { 5 }
+            bench(a[1], secs, runs, a[0] == "bench-full")?
+        }
+    } catch {
+        _ => 1,
+    }
+}

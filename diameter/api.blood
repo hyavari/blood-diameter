@@ -1,0 +1,416 @@
+namespace diameter
+
+// Looking things up in a decoded message, reading typed values, and building messages.
+//
+//   let msg = Message.new()
+//   decode(wire, mut msg)?
+//   let sid = msg.find(AVP_SESSION_ID, 0)                    // Option<u64>: index into msg.avps
+//   let host = msg.avps[sid.unwrap_or(0)].as_str(wire)       // Option<str>
+//   for i in msg.children(group) { ... }                     // direct children of a group
+//
+// Only Grouped AVPs the dictionary knows are opened: an AVP the dictionary does not know
+// is one opaque AVP even when its data holds AVPs, so `children` of it is empty.
+//
+// Every reader takes the buffer the message was decoded from; an `Avp` only records where
+// its data sits in that buffer.
+
+// Base protocol AVPs (RFC 6733).
+pub const AVP_USER_NAME: u32 = 1
+pub const AVP_HOST_IP_ADDRESS: u32 = 257
+pub const AVP_AUTH_APPLICATION_ID: u32 = 258
+pub const AVP_VENDOR_ID: u32 = 266
+pub const AVP_FIRMWARE_REVISION: u32 = 267
+pub const AVP_RESULT_CODE: u32 = 268
+pub const AVP_PRODUCT_NAME: u32 = 269
+pub const AVP_SESSION_ID: u32 = 263
+pub const AVP_ORIGIN_HOST: u32 = 264
+pub const AVP_SUPPORTED_VENDOR_ID: u32 = 265
+pub const AVP_AUTH_SESSION_STATE: u32 = 277
+pub const AVP_ORIGIN_STATE_ID: u32 = 278
+pub const AVP_DESTINATION_REALM: u32 = 283
+pub const AVP_ORIGIN_REALM: u32 = 296
+pub const AVP_DESTINATION_HOST: u32 = 293
+pub const AVP_EXPERIMENTAL_RESULT: u32 = 297
+pub const AVP_EXPERIMENTAL_RESULT_CODE: u32 = 298
+
+// Commands.
+pub const CMD_CAPABILITIES_EXCHANGE: u32 = 257
+pub const CMD_CREDIT_CONTROL: u32 = 272
+pub const CMD_DEVICE_WATCHDOG: u32 = 280
+pub const CMD_DISCONNECT_PEER: u32 = 282
+pub const CMD_UPDATE_LOCATION: u32 = 316
+pub const CMD_AUTHENTICATION_INFORMATION: u32 = 318
+
+// Applications.
+pub const APP_BASE: u32 = 0
+pub const APP_CREDIT_CONTROL: u32 = 4
+pub const APP_GX: u32 = 16777238
+pub const APP_S6A: u32 = 16777251
+
+pub const VENDOR_3GPP: u32 = 10415
+
+// Message header flags.
+pub const MSG_REQUEST: u8 = 128
+pub const MSG_PROXIABLE: u8 = 64
+pub const MSG_ERROR: u8 = 32
+pub const MSG_RETRANSMITTED: u8 = 16
+
+/// An Address AVP value: the address family number (1 = IPv4, 2 = IPv6, 8 = E.164, ...)
+/// and the address bytes.
+pub struct Address {
+    family: u16
+    bytes: Vec<u8>
+}
+
+/// The text of an address: dotted decimal for IPv4, eight colon-separated hex groups
+/// (not shortened) for IPv6, the digits for E.164 (family 8), and hex bytes otherwise.
+pub fn Address.to_str(a: Address) -> str {
+    let s: str = ""
+    if a.family == 1 && a.bytes.len() == 4 {
+        for i in 0..4 {
+            if i > 0 {
+                s.push(".")
+            }
+            std.text.push_u64(mut s, a.bytes[i].to_u64())
+        }
+    } else if a.family == 2 && a.bytes.len() == 16 {
+        let t = std.bytes.Bytes.with_capacity(40)
+        for g in 0..8 {
+            if g > 0 {
+                t.push_byte(':')
+            }
+            let v: u64 = a.bytes[g * 2].to_u64() * 256 + a.bytes[g * 2 + 1].to_u64()
+            t.push_hex(v, 4, .Lower)
+        }
+        s = t.to_str() catch { _ => "" }
+    } else if a.family == 8 {
+        s = std.text.from_utf8_slice(a.bytes) catch { _ => "" }
+    } else {
+        let t = std.bytes.Bytes.with_capacity(a.bytes.len() * 2)
+        for i in 0..a.bytes.len() {
+            t.push_hex(a.bytes[i].to_u64(), 2, .Lower)
+        }
+        s = t.to_str() catch { _ => "" }
+    }
+    s
+}
+
+/// Index of the first top-level AVP with this code and vendor.
+pub fn Message.find(msg: Message, code: u32, vendor: u32) -> Option<u64> {
+    let i: u64 = 0
+    let n: u64 = msg.avps.len()
+    while i < n {
+        let a = msg.avps[i]
+        if a.code == code && a.vendor == vendor {
+            return .Some(i)
+        }
+        i = a.end.to_u64()
+    }
+    .None
+}
+
+/// Indices of the direct children of the Grouped AVP at `parent`, in order.
+pub fn Message.children(msg: Message, parent: u64) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let end: u64 = msg.avps[parent].end.to_u64()
+    let i: u64 = parent + 1
+    while i < end {
+        out.push(i)
+        i = msg.avps[i].end.to_u64()
+    }
+    out
+}
+
+/// Index of the first direct child of `parent` with this code and vendor.
+pub fn Message.find_child(msg: Message, parent: u64, code: u32, vendor: u32) -> Option<u64> {
+    let end: u64 = msg.avps[parent].end.to_u64()
+    let i: u64 = parent + 1
+    while i < end {
+        let a = msg.avps[i]
+        if a.code == code && a.vendor == vendor {
+            return .Some(i)
+        }
+        i = a.end.to_u64()
+    }
+    .None
+}
+
+/// Indices of every top-level AVP with this code and vendor.
+pub fn Message.find_all(msg: Message, code: u32, vendor: u32) -> Vec<u64> {
+    let out: Vec<u64> = Vec.new()
+    let i: u64 = 0
+    let n: u64 = msg.avps.len()
+    while i < n {
+        let a = msg.avps[i]
+        if a.code == code && a.vendor == vendor {
+            out.push(i)
+        }
+        i = a.end.to_u64()
+    }
+    out
+}
+
+// The typed readers below look at the AVP's length only, not its dictionary type: reading an
+// Octet string as a u32 works when it is four bytes long. Check `avp.kind` when that matters.
+
+/// The data of any AVP as a view into the input.
+pub fn Avp.as_bytes(a: Avp, buf: [u8]) -> [u8] {
+    buf[a.off.to_u64()..a.off.to_u64() + a.len.to_u64()]
+}
+
+/// An Unsigned32, Integer32 or Enumerated value (4 bytes, big endian).
+pub fn Avp.as_u32(a: Avp, buf: [u8]) -> Option<u32> {
+    if a.len == 4 {
+        return .Some(be32(buf, a.off.to_u64()))
+    }
+    .None
+}
+
+/// An Integer32 value.
+pub fn Avp.as_i32(a: Avp, buf: [u8]) -> Option<i32> {
+    if a.len == 4 {
+        let v: u32 = be32(buf, a.off.to_u64())
+        let wide: i64 = if v >= 2147483648 { v.to_i64() - 4294967296 } else { v.to_i64() }
+        return .Some(wide.to_i32())
+    }
+    .None
+}
+
+/// An Integer64 value.
+pub fn Avp.as_i64(a: Avp, buf: [u8]) -> Option<i64> {
+    let v = a.as_u64(buf)
+    if v is .Some(x) {
+        return .Some(x.to_i64())
+    }
+    .None
+}
+
+/// An Unsigned64 or Integer64 value (8 bytes, big endian).
+pub fn Avp.as_u64(a: Avp, buf: [u8]) -> Option<u64> {
+    if a.len == 8 {
+        let o: u64 = a.off.to_u64()
+        return .Some((be32(buf, o).to_u64() << 32) | be32(buf, o + 4).to_u64())
+    }
+    .None
+}
+
+/// A UTF8String or DiameterIdentity value, copied; `None` when it is not valid UTF-8.
+pub fn Avp.as_str(a: Avp, buf: [u8]) -> Option<str> {
+    let r = try std.text.from_utf8_slice(a.as_bytes(buf))
+    r.ok()
+}
+
+/// An Address value. IPv4 (family 1) must be 4 bytes and IPv6 (family 2) 16; any other
+/// family is returned with its bytes unchecked. `None` for a bad size or fewer than 2 bytes.
+pub fn Avp.as_address(a: Avp, buf: [u8]) -> Option<Address> {
+    if a.len < 2 {
+        return .None
+    }
+    let o: u64 = a.off.to_u64()
+    let family: u16 = (buf[o].to_u16() << 8) | buf[o + 1].to_u16()
+    let n: u64 = a.len.to_u64() - 2
+    if (family == 1 && n != 4) || (family == 2 && n != 16) {
+        return .None
+    }
+    let b: Vec<u8> = Vec.with_capacity(n)
+    for i in 0..n {
+        b.push(buf[o + 2 + i])
+    }
+    .Some(Address { family, bytes: b })
+}
+
+/// Builds a message. Calls append AVPs in order; `begin_group` / `end_group` nest them.
+///   let b = Builder.new(CMD_DEVICE_WATCHDOG, APP_BASE, MSG_REQUEST | MSG_PROXIABLE, hop, end)
+///   b.text(AVP_ORIGIN_HOST, 0, true, "peer.example.org")
+///   let wire = b.finish()
+pub struct Builder {
+    out: std.bytes.Bytes
+    open: Vec<u64>
+    // Set when the command code does not fit 24 bits; `finish` then fails.
+    bad_command: bool
+}
+
+pub fn Builder.new(command: u32, app_id: u32, flags: u8, hop_by_hop: u32, end_to_end: u32) -> Builder {
+    let out = std.bytes.Bytes.with_capacity(256)
+    out.push_byte(1)
+    out.push_u24_be(0)
+    out.push_byte(flags)
+    out.push_u24_be(command)
+    out.push_u32_be(app_id)
+    out.push_u32_be(hop_by_hop)
+    out.push_u32_be(end_to_end)
+    Builder { out, open: Vec.new(), bad_command: command > MAX_LEN.to_u32() }
+}
+
+fn Builder.put_u24(mut b: Builder, at: u64, v: u64) {
+    let s: [u8] = b.out.slice_mut(at, at + 3)
+    s[0] = (v >> 16).to_u8()
+    s[1] = (v >> 8).to_u8()
+    s[2] = v.to_u8()
+}
+
+/// Start an AVP: the header with a zero length. Returns where the header begins.
+fn Builder.start_avp(mut b: Builder, code: u32, vendor: u32, mandatory: bool) -> u64 {
+    let at: u64 = b.out.len()
+    let flags: u8 = (if vendor != 0 { FLAG_VENDOR } else { 0 }) | (if mandatory { FLAG_MANDATORY } else { 0 })
+    b.out.push_u32_be(code)
+    b.out.push_byte(flags)
+    b.out.push_u24_be(0)
+    if vendor != 0 {
+        b.out.push_u32_be(vendor)
+    }
+    at
+}
+
+/// Close an AVP started at `at`: set its length, then pad to 4 bytes.
+fn Builder.close_avp(mut b: Builder, at: u64) {
+    let len: u64 = b.out.len() - at
+    b.put_u24(at + 5, len)
+    while ((b.out.len()) & 3) != 0 {
+        b.out.push_byte(0)
+    }
+}
+
+pub fn Builder.bytes(mut b: Builder, code: u32, vendor: u32, mandatory: bool, data: [u8]) {
+    let at: u64 = b.start_avp(code, vendor, mandatory)
+    b.out.push_bytes(data)
+    b.close_avp(at)
+}
+
+pub fn Builder.text(mut b: Builder, code: u32, vendor: u32, mandatory: bool, s: str) {
+    let at: u64 = b.start_avp(code, vendor, mandatory)
+    b.out.push_str(s)
+    b.close_avp(at)
+}
+
+pub fn Builder.u32(mut b: Builder, code: u32, vendor: u32, mandatory: bool, v: u32) {
+    let at: u64 = b.start_avp(code, vendor, mandatory)
+    b.out.push_u32_be(v)
+    b.close_avp(at)
+}
+
+pub fn Builder.u64(mut b: Builder, code: u32, vendor: u32, mandatory: bool, v: u64) {
+    let at: u64 = b.start_avp(code, vendor, mandatory)
+    b.out.push_u64_be(v)
+    b.close_avp(at)
+}
+
+/// An IPv4 Address AVP.
+pub fn Builder.ipv4(mut b: Builder, code: u32, vendor: u32, mandatory: bool, a: u8, b1: u8, c: u8, d: u8) {
+    let at: u64 = b.start_avp(code, vendor, mandatory)
+    b.out.push_byte(0)
+    b.out.push_byte(1)
+    b.out.push_byte(a)
+    b.out.push_byte(b1)
+    b.out.push_byte(c)
+    b.out.push_byte(d)
+    b.close_avp(at)
+}
+
+/// Open a Grouped AVP; the AVPs added until the matching `end_group` become its children.
+pub fn Builder.begin_group(mut b: Builder, code: u32, vendor: u32, mandatory: bool) {
+    let at: u64 = b.start_avp(code, vendor, mandatory)
+    b.open.push(at)
+}
+
+pub fn Builder.end_group(mut b: Builder) {
+    // Without an open group there is nothing to close: an unmatched call does nothing.
+    if b.open.len() > 0 {
+        let at: u64 = b.open.pop() catch { std.NotFound => 0 }
+        b.close_avp(at)
+    }
+}
+
+/// The finished message. Groups still open are closed first. Fails with `TooLong` when the
+/// message is 16 MiB or more or the command code is above 16,777,215, which 24-bit fields cannot hold.
+pub fn Builder.finish(move b: Builder) -> Vec<u8> fails { Error } {
+    while b.open.len() > 0 {
+        b.end_group()
+    }
+    let total: u64 = b.out.len()
+    if total > MAX_LEN || b.bad_command {
+        fail .TooLong
+    }
+    b.put_u24(1, total)
+    b.out.into_vec()
+}
+
+/// The vendor and code of an AVP.
+@derive(Copy)
+pub struct AvpKey {
+    vendor: u32
+    code: u32
+}
+
+/// The vendor and code the public dictionary gives an AVP name such as "Session-Id".
+pub fn avp_key(name: str) -> Option<AvpKey> {
+    let lo: u64 = 0
+    let hi: u64 = NAME_COUNT
+    while lo < hi {
+        let mid: u64 = lo + (hi - lo) / 2
+        let c = std.bytes.cmp(NAME_TEXT[mid], name)
+        if c == .Equal {
+            return .Some(AvpKey { vendor: NAME_VENDOR[mid], code: NAME_CODE[mid] })
+        }
+        if c == .Less {
+            lo = mid + 1
+        } else {
+            hi = mid
+        }
+    }
+    .None
+}
+
+/// The dictionary name of an AVP, such as "Origin-Host".
+pub fn avp_name(vendor: u32, code: u32) -> Option<str> {
+    let key: u64 = (vendor.to_u64() << 32) | code.to_u64()
+    let h: u64 = hash_slot(key)
+    loop (i: u64 = h) {
+        let k = DICT_KEYS[i]
+        if k == 0 {
+            return .None
+        }
+        if k == key {
+            return .Some(NAME_TEXT[DICT_NAME_IDX[i].to_u64()].clone())
+        }
+        continue((i + 1) & ((1 << DICT_BITS) - 1))
+    }
+}
+
+/// The dictionary name of this AVP.
+pub fn Avp.name(a: Avp) -> Option<str> {
+    avp_name(a.vendor, a.code)
+}
+
+/// Index of the first top-level AVP with this dictionary name.
+pub fn Message.find_name(msg: Message, name: str) -> Option<u64> {
+    let key = avp_key(name)
+    if key is .Some(k) {
+        return msg.find(k.code, k.vendor)
+    }
+    .None
+}
+
+/// Index of the first direct child of `parent` with this dictionary name.
+pub fn Message.find_child_name(msg: Message, parent: u64, name: str) -> Option<u64> {
+    let key = avp_key(name)
+    if key is .Some(k) {
+        return msg.find_child(parent, k.code, k.vendor)
+    }
+    .None
+}
+
+/// Index of the first top-level or nested AVP that the public dictionary does not know and
+/// whose Mandatory bit is set. Under RFC 6733 sections 4.1 and 7.1.5 a node that does not
+/// support such an AVP in a request answers DIAMETER_AVP_UNSUPPORTED (5001) with the AVPs in a
+/// Failed-AVP; section 4.1 exempts relay and redirect agents, which pass the AVP on.
+/// This returns only the first one; loop over `msg.avps` for all of them.
+pub fn Message.unsupported_mandatory(msg: Message) -> Option<u64> {
+    for i in 0..msg.avps.len() {
+        let a = msg.avps[i]
+        if a.kind == KIND_UNKNOWN && (a.flags & FLAG_MANDATORY) != 0 {
+            return .Some(i)
+        }
+    }
+    .None
+}

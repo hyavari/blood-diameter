@@ -1,0 +1,7 @@
+{"impl":"node-diameter-0.10.2","op":"encode","file":"cer.bin","messages":2000,"identical":0,"avgBytes":244,"medianMsgPerSec":122927,"medianNsPerMsg":8135,"minMsgPerSec":119327,"maxMsgPerSec":127727,"runs":5}
+{"impl":"node-diameter-0.10.2","op":"encode","file":"dwr.bin","messages":2000,"identical":0,"avgBytes":112,"medianMsgPerSec":554631,"medianNsPerMsg":1803,"minMsgPerSec":532576,"maxMsgPerSec":562912,"runs":5}
+{"impl":"node-diameter-0.10.2","op":"encode","file":"ulr.bin","messages":2000,"identical":0,"avgBytes":308,"medianMsgPerSec":153489,"medianNsPerMsg":6515,"minMsgPerSec":143470,"maxMsgPerSec":157727,"runs":5}
+{"impl":"node-diameter-0.10.2","op":"encode","file":"ula.bin","messages":2000,"identical":0,"avgBytes":957,"medianMsgPerSec":31178,"medianNsPerMsg":32074,"minMsgPerSec":27740,"maxMsgPerSec":31564,"runs":5}
+{"impl":"node-diameter-0.10.2","op":"encode","file":"ula_big.bin","messages":200,"identical":0,"avgBytes":6235,"medianMsgPerSec":4573,"medianNsPerMsg":218670,"minMsgPerSec":4476,"maxMsgPerSec":4626,"runs":5}
+{"impl":"node-diameter-0.10.2","op":"encode","file":"ccr.bin","messages":2000,"identical":0,"avgBytes":360,"medianMsgPerSec":92982,"medianNsPerMsg":10755,"minMsgPerSec":91813,"maxMsgPerSec":95351,"runs":5}
+{"impl":"node-diameter-0.10.2","op":"encode","file":"unknown64k.bin","messages":20,"identical":0,"cannotEncode":20}

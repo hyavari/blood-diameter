@@ -1,0 +1,16 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+
+# generated or downloaded by bench/
+bench/corpus/*.bin
+bench/corpus/*.digest
+bench/corpus/*.err
+bench/node/node_modules/
+bench/real/captures/
+bench/go/diambench

@@ -1,0 +1,30 @@
+namespace diameter_example
+
+// Builds a Device-Watchdog-Request, decodes it, and prints what it finds.
+//   blood run diameter_example.main
+
+fn demo() -> str fails { diameter.Error } {
+    let b = diameter.Builder.new(diameter.CMD_DEVICE_WATCHDOG, diameter.APP_BASE, diameter.MSG_REQUEST, 1, 2)
+    b.text(diameter.AVP_ORIGIN_HOST, 0, true, "peer.example.org")
+    b.text(diameter.AVP_ORIGIN_REALM, 0, true, "example.org")
+    let wire = b.finish()?
+
+    let msg = diameter.Message.new()
+    diameter.decode(wire, mut msg)?
+    let host = msg.find_name("Origin-Host")
+    let text = msg.avps[host.unwrap_or(0)].as_str(wire).unwrap_or("?")
+    "origin host: $text, ${msg.avps.len()} AVPs, ${wire.len()} bytes\n"
+}
+
+pub fn main() -> u8 needs { std.sys.Stdio } fails { std.sys.IoError } {
+    try {
+        std.sys.Stdio.write_out(demo()?)?
+        0
+    } catch {
+        _ => 1,
+    }
+}
+
+test "the example runs" {
+    assert demo()?.starts_with("origin host: peer.example.org, 2 AVPs")
+}

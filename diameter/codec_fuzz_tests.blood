@@ -1,0 +1,410 @@
+namespace diameter
+
+// Malformed and hostile input. The decoder must return an error or a well-formed
+// result for every byte string, never trap, and never report a range that lies
+// outside the input.
+
+fn raw_avp(code: u32, flags: u8, vendor: u32, data: [u8]) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    let hlen: u32 = if (flags & 128) != 0 { 12 } else { 8 }
+    let total: u32 = hlen + data.len().to_u32()
+    w.push_u32_be(code)
+    w.push_u8(flags)
+    w.push_u8((total >> 16).to_u8())
+    w.push_u8((total >> 8).to_u8())
+    w.push_u8(total.to_u8())
+    if hlen == 12 {
+        w.push_u32_be(vendor)
+    }
+    w.push_bytes(data)
+    let pad: u64 = (4 - (data.len() % 4)) % 4
+    for _ in 0..pad {
+        w.push_u8(0)
+    }
+    w.into_vec()
+}
+
+fn u32_bytes(v: u32) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    w.push_u32_be(v)
+    w.into_vec()
+}
+
+fn msg_of(body: [u8]) -> Vec<u8> {
+    let w = std.bytes.Writer.new()
+    let total: u32 = (20 + body.len()).to_u32()
+    w.push_u8(1)
+    w.push_u8((total >> 16).to_u8())
+    w.push_u8((total >> 8).to_u8())
+    w.push_u8(total.to_u8())
+    w.push_u8(128)
+    w.push_u8(0)
+    w.push_u8(1)
+    w.push_u8(1)
+    w.push_u32_be(0)
+    w.push_u32_be(1)
+    w.push_u32_be(2)
+    w.push_bytes(body)
+    w.into_vec()
+}
+
+/// A valid message with strings, numbers, a vendor AVP and two levels of grouping.
+fn sample() -> Vec<u8> {
+    let body = std.bytes.Writer.new()
+    body.push_bytes(raw_avp(263, 64, 0, b"mme01.example.org;1;2"))
+    body.push_bytes(raw_avp(264, 64, 0, b"mme01.example.org"))
+    body.push_bytes(raw_avp(268, 64, 0, u32_bytes(2001)))
+    // Subscription-Data (1400, 3GPP) > APN-Configuration-Profile (1429) > Context-Identifier (1423)
+    let ctx = raw_avp(1423, 192, 10415, u32_bytes(1))
+    let profile = raw_avp(1429, 192, 10415, ctx)
+    body.push_bytes(raw_avp(1400, 192, 10415, profile))
+    body.push_bytes(raw_avp(50000, 128, 99999, b"xyz"))
+    msg_of(body.view_of())
+}
+
+/// Every range an AVP reports lies inside the input, starts on a 4-byte boundary, nests inside
+/// its parent's range, and the `end` links form a proper tree.
+fn well_formed(buf: [u8], msg: Message) -> bool {
+    let n: u64 = msg.avps.len()
+    for i in 0..n {
+        let a = msg.avps[i]
+        if a.off.to_u64() + a.len.to_u64() > buf.len() {
+            return false
+        }
+        let e: u64 = a.end.to_u64()
+        if e <= i || e > n {
+            return false
+        }
+        let hdr: u64 = if (a.flags & FLAG_VENDOR) != 0 { 12 } else { 8 }
+        if a.off.to_u64() < hdr || ((a.off.to_u64() - hdr) & 3) != 0 {
+            return false
+        }
+        if a.kind != KIND_GROUPED && e != i + 1 {
+            return false
+        }
+        for j in (i + 1)..e {
+            let c = msg.avps[j]
+            if c.off < a.off || c.off.to_u64() + c.len.to_u64() > a.off.to_u64() + a.len.to_u64() {
+                return false
+            }
+            if c.end.to_u64() > e {
+                return false
+            }
+        }
+    }
+    true
+}
+
+/// The two decoded messages have the same header fields and the same AVP list: codes,
+/// vendors, flags, kinds, lengths and nesting.
+fn same_structure(a: Message, b: Message) -> bool {
+    if a.command != b.command || a.app_id != b.app_id || a.flags != b.flags || a.avps.len() != b.avps.len() {
+        return false
+    }
+    for i in 0..a.avps.len() {
+        let x = a.avps[i]
+        let y = b.avps[i]
+        if x.code != y.code || x.vendor != y.vendor || x.flags != y.flags || x.kind != y.kind || x.len != y.len || x.end != y.end {
+            return false
+        }
+    }
+    true
+}
+
+fn decodes_safely(buf: [u8]) -> bool {
+    let msg = Message.new()
+    let r = try decode(buf, mut msg)
+    if r.is_ok() {
+        return well_formed(buf, msg)
+    }
+    true
+}
+
+test "the sample message decodes and is well formed" {
+    let m = sample()
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 7
+    assert well_formed(m, msg)
+}
+
+test "every truncation of a valid message is handled" {
+    let m = sample()
+    for n in 0..m.len() {
+        assert decodes_safely(m[0..n])
+        // Also with the header length rewritten to match the cut.
+        if n >= 20 {
+            let cut = m.slice(0, n)
+            cut[1] = (n >> 16).to_u8()
+            cut[2] = (n >> 8).to_u8()
+            cut[3] = n.to_u8()
+            assert decodes_safely(cut)
+        }
+    }
+}
+
+test "flipping any single byte is handled" {
+    let m = sample()
+    for i in 0..m.len() {
+        for v in [0u8, 1u8, 7u8, 128u8, 255u8] {
+            let x = m.clone()
+            x[i] = v
+            assert decodes_safely(x)
+        }
+    }
+}
+
+test "an AVP shorter than its header is refused" {
+    // AVP length 4, below the 8-byte minimum.
+    let a = raw_avp(263, 64, 0, b"abcd")
+    a[7] = 4
+    let m = msg_of(a)
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "an AVP longer than the message is refused" {
+    let a = raw_avp(263, 64, 0, b"abcd")
+    a[5] = 255
+    a[6] = 255
+    a[7] = 255
+    let m = msg_of(a)
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "a child that runs past its group is refused" {
+    let child = raw_avp(1423, 192, 10415, u32_bytes(1))
+    // Claim the child is 8 bytes longer than the group that holds it.
+    child[7] = child[7] + 8
+    let group = raw_avp(1429, 192, 10415, child)
+    let msg = Message.new()
+    assert (try decode(msg_of(group), mut msg)).is_err()
+}
+
+test "nesting deeper than the limit is refused" {
+    // 1429 is grouped and may contain itself here; the dictionary only types it.
+    let inner = raw_avp(1423, 192, 10415, u32_bytes(1))
+    let level: u64 = 0
+    let cur = inner
+    while level < 20 {
+        cur = raw_avp(1429, 192, 10415, cur)
+        level += 1
+    }
+    let msg = Message.new()
+    let r = try decode(msg_of(cur), mut msg)
+    assert r.is_err()
+}
+
+test "a message length above the buffer is refused" {
+    let m = sample()
+    m[3] = 255
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "a message length below the header size is refused" {
+    let m = sample()
+    m[1] = 0
+    m[2] = 0
+    m[3] = 8
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "a wrong version is refused" {
+    let m = sample()
+    m[0] = 2
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "a fixed-size AVP with the wrong length is refused" {
+    // Vendor-Id (266) as Unsigned32 with a 3-byte value.
+    let m = msg_of(raw_avp(266, 64, 0, b"abc"))
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "an empty group is accepted" {
+    let m = msg_of(raw_avp(1429, 192, 10415, b""))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 1
+    assert msg.avps[0].end == 1
+}
+
+test "20,000 unknown AVPs decode and are all reported" {
+    let body = std.bytes.Writer.new()
+    for i in 0..20000 {
+        body.push_bytes(raw_avp((1000 + i).to_u32(), 128, 99999, b"abcd"))
+    }
+    let m = msg_of(body.view_of())
+    // The 3-byte message length caps a real message at 16 MiB; this one is 20,000 * 16 + 20 bytes.
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 20000
+}
+
+test "random messages built from the sample are handled" (seed: u64, mut t: std.Tape) {
+    let m = sample()
+    // A few random byte replacements, then maybe a cut, then maybe length rewrites.
+    let edits: u64 = t.uint_span(1, 6)
+    for _ in 0..edits {
+        let at: u64 = t.pick(m.len())
+        m[at] = t.pick(256).to_u8()
+    }
+    if t.bool() {
+        let keep: u64 = t.uint_span(0, m.len())
+        let cut = m.slice(0, keep)
+        assert decodes_safely(cut)
+    }
+    assert decodes_safely(m)
+}
+
+test "random bytes are handled" (seed: u64, mut t: std.Tape) {
+    let b = t.bytes(300)
+    assert decodes_safely(b)
+    // With a plausible header in front so the AVP parser runs.
+    let framed = msg_of(b)
+    assert decodes_safely(framed)
+}
+
+test "the sample message with groups, vendor AVPs and unknown AVPs round-trips" {
+    let m = sample()
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert encoded(m, msg)? == m
+}
+
+test "an empty group round-trips" {
+    let m = msg_of(raw_avp(1429, 192, 10415, b""))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert encoded(m, msg)? == m
+}
+
+test "encoding appends and aligns to the message start" {
+    let m = sample()
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let out = std.bytes.Bytes.new()
+    out.push_byte(9)
+    encode(m, msg, mut out)?
+    let v = out.into_vec()
+    assert v[0] == 9
+    assert v.slice(1, v.len()) == m
+}
+
+test "any message that decodes encodes to a message that decodes the same" (seed: u64, mut t: std.Tape) {
+    let m = sample()
+    for _ in 0..t.uint_span(1, 4) {
+        let at: u64 = t.pick(m.len())
+        m[at] = t.pick(256).to_u8()
+    }
+    let a = Message.new()
+    let r = try decode(m, mut a)
+    if r.is_ok() {
+        let e = encoded(m, a)?
+        let b = Message.new()
+        decode(e, mut b)?
+        assert same_structure(a, b)
+        assert digest(e, b) == digest(m, a)
+        // Encoding is a fixed point: the second pass gives the bytes of the first.
+        assert encoded(e, b)? == e
+    }
+}
+
+test "a group whose length is not a multiple of 4 is refused" {
+    // The group (443) declares length 21 although its one child (13 bytes, padded to 16) is followed by
+    // 3 padding bytes. A decoder that resumes at the declared end reads the next AVP 3 bytes early. Here
+    // the bytes there (3 zero bytes and the sibling's first 5 bytes) form a different, well-formed AVP
+    // that ends 2 bytes before the message end, which a decoder then rounds up to the end, so without
+    // the check the message decodes to the wrong AVPs.
+    let child = raw_avp(444, 64, 0, b"hello")
+    let group = raw_avp(443, 64, 0, child)
+    group[7] = 21
+    let sibling = raw_avp(16908288, 13, 0, b"abcd")
+    let body = std.bytes.Writer.new()
+    body.push_bytes(group)
+    body.push_bytes(sibling)
+    let m = msg_of(body.view_of())
+    let msg = Message.new()
+    assert (try decode(m, mut msg)).is_err()
+}
+
+test "an Application-Id or Time AVP that is not four bytes is refused" {
+    let msg = Message.new()
+    // Auth-Application-Id (258) is an Application-Id, Event-Timestamp (55) a Time.
+    assert (try decode(msg_of(raw_avp(258, 64, 0, b"abc")), mut msg)).is_err()
+    assert (try decode(msg_of(raw_avp(55, 64, 0, b"abcde")), mut msg)).is_err()
+    assert (try decode(msg_of(raw_avp(258, 64, 0, b"abcd")), mut msg)).is_ok()
+    assert (try decode(msg_of(raw_avp(55, 64, 0, b"abcd")), mut msg)).is_ok()
+}
+
+test "a message length above the buffer is Truncated and below the header is BadLength" {
+    let m = sample()
+    let long = m.clone()
+    long[3] = 255
+    let msg = Message.new()
+    assert (try decode(long, mut msg)) is .Err(.Truncated)
+    let short = m.clone()
+    short[1] = 0
+    short[2] = 0
+    short[3] = 8
+    assert (try decode(short, mut msg)) is .Err(.BadLength)
+}
+
+fn nested(levels: u64) -> Vec<u8> {
+    let cur = raw_avp(1423, 192, 10415, u32_bytes(1))
+    for _ in 0..levels {
+        cur = raw_avp(1429, 192, 10415, cur)
+    }
+    msg_of(cur)
+}
+
+test "16 nested groups decode and 17 are refused" {
+    let msg = Message.new()
+    decode(nested(16), mut msg)?
+    assert msg.avps.len() == 17
+    assert (try decode(nested(17), mut msg)) is .Err(.TooDeep)
+}
+
+test "an unsupported mandatory AVP inside a group is found" {
+    let inner = raw_avp(4000000, 64, 0, u32_bytes(1))
+    let m = msg_of(raw_avp(1429, 192, 10415, inner))
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.unsupported_mandatory().unwrap_or(99) == 1
+}
+
+test "a Time AVP of a vendor is not size-checked, a base-protocol one is" {
+    // Vodafone-Time-Of-First-Usage (12645 / 263) is typed Time by the public dictionary; the type is a
+    // third party's, so a wrong length does not refuse the message. Event-Timestamp (55) is RFC 6733's.
+    let msg = Message.new()
+    decode(msg_of(raw_avp(263, 192, 12645, b"abc")), mut msg)?
+    assert msg.avps[0].kind == KIND_TIME
+    assert (try decode(msg_of(raw_avp(55, 64, 0, b"abc")), mut msg)).is_err()
+}
+
+test "encode that does not fit 24 bits fails and leaves the output as it was" {
+    // A message whose last AVP has no padding: total 16,777,213, accepted by decode. Writing it back
+    // pads that AVP and passes 16,777,215, so encode must refuse and cut `out` back.
+    let data_len: u64 = 16777213 - 20 - 8
+    let big = Vec.filled(data_len, 7u8)
+    let avp = std.bytes.Writer.new()
+    avp.push_u32_be(50000)
+    avp.push_u8(0)
+    avp.push_u8(255)
+    avp.push_u8(255)
+    avp.push_u8(233)
+    avp.push_bytes(big)
+    let m = msg_of(avp.view_of())
+    assert m.len() == 16777213
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let out = std.bytes.Bytes.new()
+    out.push_byte(9)
+    assert (try encode(m, msg, mut out)) is .Err(.TooLong)
+    assert out.len() == 1
+}

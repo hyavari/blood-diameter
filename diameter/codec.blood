@@ -1,0 +1,272 @@
+namespace diameter
+
+// A Diameter message decoder (RFC 6733). `decode` parses the 20-byte header and
+// every AVP, including the children of Grouped AVPs, into one flat list in
+// document order. Values are not copied: an `Avp` records where its data sits in
+// the input, and the typed readers below fetch it on demand.
+
+pub const KIND_UNKNOWN: u8 = 0
+pub const KIND_GROUPED: u8 = 1
+pub const KIND_UTF8: u8 = 2
+pub const KIND_U32: u8 = 3
+pub const KIND_I32: u8 = 4
+pub const KIND_U64: u8 = 5
+pub const KIND_I64: u8 = 6
+pub const KIND_OCTETS: u8 = 7
+pub const KIND_ADDRESS: u8 = 8
+pub const KIND_TIME: u8 = 9
+pub const KIND_APPID: u8 = 10
+
+pub const HEADER_LEN: u64 = 20
+/// The most a 24-bit length field can hold.
+pub const MAX_LEN: u64 = 16777215
+pub const MAX_DEPTH: u64 = 16
+
+pub const FLAG_VENDOR: u8 = 128
+pub const FLAG_MANDATORY: u8 = 64
+
+@derive(Copy)
+pub enum Error {
+    Truncated
+    BadVersion
+    BadLength
+    BadAvp
+    TooDeep
+    TooLong
+}
+
+/// One AVP. `off`/`len` locate its data (header and padding excluded);
+/// `end` is the index just past this AVP and its children in `Message.avps`.
+@derive(Copy)
+pub struct Avp {
+    code: u32
+    vendor: u32
+    off: u32
+    len: u32
+    end: u32
+    flags: u8
+    kind: u8
+}
+
+pub struct Message {
+    command: u32
+    app_id: u32
+    hop_by_hop: u32
+    end_to_end: u32
+    flags: u8
+    avps: Vec<Avp>
+}
+
+pub fn Message.new() -> Message {
+    Message { command: 0, app_id: 0, hop_by_hop: 0, end_to_end: 0, flags: 0, avps: Vec.with_capacity(64) }
+}
+
+@inline(always)
+pub fn be32(b: [u8], i: u64) -> u32 {
+    (b[i].to_u32() << 24) | (b[i + 1].to_u32() << 16) | (b[i + 2].to_u32() << 8) | b[i + 3].to_u32()
+}
+
+@inline(always)
+fn be24(b: [u8], i: u64) -> u32 {
+    (b[i].to_u32() << 16) | (b[i + 1].to_u32() << 8) | b[i + 2].to_u32()
+}
+
+@inline(always)
+@overflow(wrap)
+pub fn hash_slot(key: u64) -> u64 {
+    (key * 11400714819323198485) >> (64 - DICT_BITS)
+}
+
+/// The data type the public dictionary gives (vendor, code), or KIND_UNKNOWN.
+@inline(always)
+@overflow(wrap)
+pub fn kind_of(vendor: u32, code: u32) -> u8 {
+    let key: u64 = (vendor.to_u64() << 32) | code.to_u64()
+    let h: u64 = hash_slot(key)
+    loop (i: u64 = h) {
+        let k = DICT_KEYS[i]
+        if k == 0 {
+            return KIND_UNKNOWN
+        }
+        if k == key {
+            return DICT_KINDS[i]
+        }
+        continue((i + 1) & ((1 << DICT_BITS) - 1))
+    }
+}
+
+/// Decode `buf` into `msg`, replacing its previous contents and reusing its storage.
+/// On failure `msg` holds a partly filled result and must not be read; decode into it again to reuse it.
+/// The header's Message Length must cover the header (`BadLength`) and fit in `buf` (`Truncated`);
+/// bytes after it are ignored. A length that is not a multiple of 4 (RFC 6733 section 3) is accepted,
+/// so a last AVP sent without its padding still decodes.
+/// A Grouped AVP's length must be a multiple of 4 (RFC 6733 section 4.2, Grouped), because its children
+/// are laid out back to back. An AVP the dictionary does not know is kept (kind KIND_UNKNOWN), whether or not its
+/// Mandatory bit is set; `Message.unsupported_mandatory` finds the ones a receiver
+/// must refuse with DIAMETER_AVP_UNSUPPORTED.
+pub fn decode(buf: [u8], mut msg: Message) fails { Error } {
+    msg.avps.clear()
+    if buf.len() < HEADER_LEN {
+        fail .Truncated
+    }
+    if buf[0] != 1 {
+        fail .BadVersion
+    }
+    let total: u64 = be24(buf, 1).to_u64()
+    if total < HEADER_LEN {
+        fail .BadLength
+    }
+    if total > buf.len() {
+        fail .Truncated
+    }
+    msg.flags = buf[4]
+    msg.command = be24(buf, 5)
+    msg.app_id = be32(buf, 8)
+    msg.hop_by_hop = be32(buf, 12)
+    msg.end_to_end = be32(buf, 16)
+
+    // Open groups: the AVP index and the byte offset where its data ends.
+    let open_idx: [u64; 16] = [0; 16]
+    let open_end: [u64; 16] = [0; 16]
+    let depth: u64 = 0
+    let pos: u64 = HEADER_LEN
+    let limit: u64 = total
+    while true {
+        while depth > 0 && pos >= open_end[depth - 1] {
+            depth -= 1
+            msg.avps[open_idx[depth]].end = msg.avps.len().to_u32()
+            limit = if depth > 0 { open_end[depth - 1] } else { total }
+        }
+        if pos >= total {
+            break
+        }
+        if pos + 8 > limit {
+            fail .BadAvp
+        }
+        let flags: u8 = buf[pos + 4]
+        let alen: u64 = be24(buf, pos + 5).to_u64()
+        let hlen: u64 = if (flags & FLAG_VENDOR) != 0 { 12 } else { 8 }
+        if alen < hlen || pos + alen > limit {
+            fail .BadAvp
+        }
+        let code: u32 = be32(buf, pos)
+        let vendor: u32 = if hlen == 12 { be32(buf, pos + 8) } else { 0 }
+        let kind: u8 = kind_of(vendor, code)
+        let data_off: u64 = pos + hlen
+        let data_len: u64 = alen - hlen
+        if (kind == KIND_U32 || kind == KIND_I32) && data_len != 4 {
+            fail .BadAvp
+        }
+        if (kind == KIND_U64 || kind == KIND_I64) && data_len != 8 {
+            fail .BadAvp
+        }
+        // Time and Application-Id AVPs are four octets (RFC 6733 sections 4.3.1, 6.8 and 6.9). The check
+        // covers the base protocol only: vendor AVPs are typed by a third-party dictionary.
+        if (kind == KIND_TIME || kind == KIND_APPID) && vendor == 0 && data_len != 4 {
+            fail .BadAvp
+        }
+        if kind == KIND_GROUPED && (alen & 3) != 0 {
+            fail .BadAvp
+        }
+        let idx: u64 = msg.avps.len()
+        msg.avps.push(Avp {
+            code, vendor, off: data_off.to_u32(), len: data_len.to_u32(),
+            end: (idx + 1).to_u32(), flags, kind,
+        })
+        let next: u64 = pos + ((alen + 3) & 18446744073709551612)
+        if kind == KIND_GROUPED && data_len > 0 {
+            if depth >= MAX_DEPTH {
+                fail .TooDeep
+            }
+            open_idx[depth] = idx
+            open_end[depth] = pos + alen
+            depth += 1
+            limit = pos + alen
+            pos = data_off
+        } else {
+            pos = if next > limit { limit } else { next }
+        }
+    }
+    if depth != 0 {
+        fail .BadAvp
+    }
+}
+
+/// The 32-bit value of an Unsigned32 or Integer32 AVP.
+pub fn Avp.u32_value(a: Avp, buf: [u8]) -> u32 {
+    be32(buf, a.off.to_u64())
+}
+
+/// A sum over the AVPs: 1 per AVP, plus the value of each Unsigned32, plus the byte length of
+/// each UTF8String and OctetString. It is a cheap check that two readings of a message have the
+/// same number of AVPs and similar values; it ignores order, codes, flags and nesting.
+pub fn digest(buf: [u8], msg: Message) -> u64 {
+    let d: u64 = 0
+    for a in msg.avps.view_of() {
+        d += 1
+        if a.kind == KIND_U32 {
+            d += a.u32_value(buf).to_u64()
+        } else if a.kind == KIND_UTF8 || a.kind == KIND_OCTETS {
+            d += a.len.to_u64()
+        }
+    }
+    d
+}
+
+/// Write `msg` (as decoded from `buf`) back out as wire bytes appended to `out`.
+/// A message decoded from canonical input (zero padding, consistent lengths) encodes to
+/// the same bytes. The header length is recomputed from the AVPs written; a message or AVP
+/// that would not fit the 24-bit length field fails with `TooLong`, and `out` is cut back to what it held before.
+pub fn encode(buf: [u8], msg: Message, mut out: std.bytes.Bytes) fails { Error } {
+    let start: u64 = out.len()
+    out.push_byte(1)
+    out.push_u24_be(0)
+    out.push_byte(msg.flags)
+    out.push_u24_be(msg.command)
+    out.push_u32_be(msg.app_id)
+    out.push_u32_be(msg.hop_by_hop)
+    out.push_u32_be(msg.end_to_end)
+    let i: u64 = 0
+    let n: u64 = msg.avps.len()
+    while i < n {
+        i = write_avp(buf, msg, i, start, mut out)
+    }
+    if out.len() - start > MAX_LEN {
+        out.resize(start, 0)
+        fail .TooLong
+    }
+    put_u24(mut out, start + 1, out.len() - start)
+}
+
+fn put_u24(mut out: std.bytes.Bytes, at: u64, v: u64) {
+    let s: [u8] = out.slice_mut(at, at + 3)
+    s[0] = (v >> 16).to_u8()
+    s[1] = (v >> 8).to_u8()
+    s[2] = v.to_u8()
+}
+
+/// Write AVP `i` and its children; return the index after them.
+fn write_avp(buf: [u8], msg: Message, i: u64, base: u64, mut out: std.bytes.Bytes) -> u64 {
+    let a = msg.avps[i]
+    let at: u64 = out.len()
+    out.push_u32_be(a.code)
+    out.push_byte(a.flags)
+    out.push_u24_be(0)
+    if (a.flags & FLAG_VENDOR) != 0 {
+        out.push_u32_be(a.vendor)
+    }
+    let next: u64 = i + 1
+    if a.kind == KIND_GROUPED && a.len > 0 {
+        let e: u64 = a.end.to_u64()
+        while next < e {
+            next = write_avp(buf, msg, next, base, mut out)
+        }
+    } else {
+        out.push_bytes(buf[a.off.to_u64()..a.off.to_u64() + a.len.to_u64()])
+    }
+    put_u24(mut out, at + 5, out.len() - at)
+    while ((out.len() - base) & 3) != 0 {
+        out.push_byte(0)
+    }
+    next
+}

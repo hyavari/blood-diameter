@@ -1,0 +1,372 @@
+namespace diameter
+
+fn build_sample() -> Vec<u8> fails { Error } {
+    let b = Builder.new(257, 0, 128, 1, 2)
+    b.text(AVP_SESSION_ID, 0, true, "mme01.example.org;1;2")
+    b.text(AVP_ORIGIN_HOST, 0, true, "mme01.example.org")
+    b.u32(AVP_RESULT_CODE, 0, true, 2001)
+    b.begin_group(1400, VENDOR_3GPP, true)
+    b.begin_group(1429, VENDOR_3GPP, true)
+    b.u32(1423, VENDOR_3GPP, true, 1)
+    b.end_group()
+    b.end_group()
+    b.bytes(50000, 99999, false, b"xyz")
+    b.finish()?
+}
+
+test "a built message is the same bytes as the hand-made sample" {
+    assert build_sample()? == sample()
+}
+
+test "find returns the first top-level AVP and not a nested one" {
+    let m = build_sample()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let i = msg.find(AVP_ORIGIN_HOST, 0)
+    assert i.is_some()
+    assert msg.avps[i.unwrap_or(99)].as_str(m).unwrap_or("") == "mme01.example.org"
+    // Context-Identifier exists only inside two groups.
+    assert msg.find(1423, VENDOR_3GPP).is_none()
+    // The same code with another vendor is a different AVP.
+    assert msg.find(AVP_ORIGIN_HOST, VENDOR_3GPP).is_none()
+}
+
+test "children and find_child walk a group" {
+    let m = build_sample()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let sub = msg.find(1400, VENDOR_3GPP).unwrap_or(99)
+    let kids = msg.children(sub)
+    assert kids.len() == 1
+    assert msg.avps[kids[0]].code == 1429
+    let profile = msg.find_child(sub, 1429, VENDOR_3GPP).unwrap_or(99)
+    let ctx = msg.find_child(profile, 1423, VENDOR_3GPP).unwrap_or(99)
+    assert msg.avps[ctx].as_u32(m).unwrap_or(0) == 1
+    // The AVP after a group is its sibling, not its child.
+    assert msg.find(50000, 99999).is_some()
+    assert msg.find_child(sub, 50000, 99999).is_none()
+}
+
+test "typed readers return values and refuse the wrong size" {
+    let m = build_sample()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let rc = msg.avps[msg.find(AVP_RESULT_CODE, 0).unwrap_or(99)]
+    assert rc.as_u32(m).unwrap_or(0) == 2001
+    assert rc.as_i32(m).unwrap_or(0) == 2001
+    assert rc.as_u64(m).is_none()
+    let sid = msg.avps[msg.find(AVP_SESSION_ID, 0).unwrap_or(99)]
+    assert sid.as_u32(m).is_none()
+    assert sid.as_str(m).unwrap_or("") == "mme01.example.org;1;2"
+}
+
+test "an Integer32 above 2^31 reads as negative" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.u32(AVP_RESULT_CODE, 0, true, 4294967295)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].as_i32(m).unwrap_or(0) == -1
+}
+
+test "u64 values build and read back" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.u64(552, VENDOR_3GPP, false, 81985529216486895)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].as_u64(m).unwrap_or(0) == 81985529216486895
+}
+
+test "an invalid UTF-8 string reads as none" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.bytes(AVP_SESSION_ID, 0, true, b"\xff\xfe")
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].as_str(m).is_none()
+}
+
+test "an IPv4 address builds and reads back as text" {
+    let b = Builder.new(CMD_CAPABILITIES_EXCHANGE, APP_BASE, MSG_REQUEST, 1, 2)
+    b.ipv4(AVP_HOST_IP_ADDRESS, 0, true, 10, 1, 2, 3)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let a = msg.avps[0].as_address(m).unwrap_or(Address { family: 0, bytes: [] })
+    assert a.family == 1
+    assert a.to_str() == "10.1.2.3"
+}
+
+test "an IPv6 address reads back as text" {
+    let b = Builder.new(CMD_CAPABILITIES_EXCHANGE, APP_BASE, MSG_REQUEST, 1, 2)
+    let raw: Vec<u8> = [0, 2, 0x20, 0x01, 0x0d, 0xb8, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1]
+    b.bytes(AVP_HOST_IP_ADDRESS, 0, true, raw)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let a = msg.avps[0].as_address(m).unwrap_or(Address { family: 0, bytes: [] })
+    assert a.to_str() == "2001:0db8:0000:0000:0000:0000:0000:0001"
+}
+
+test "an address of an unchecked family keeps its bytes" {
+    let b = Builder.new(CMD_CAPABILITIES_EXCHANGE, APP_BASE, MSG_REQUEST, 1, 2)
+    b.bytes(AVP_HOST_IP_ADDRESS, 0, true, [0, 8, 49, 52, 49, 54, 53, 53, 53, 48, 49, 48, 49])
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let a = msg.avps[0].as_address(m).unwrap_or(Address { family: 0, bytes: [] })
+    assert a.family == 8
+    assert a.to_str() == "14165550101"
+    // Another family prints as hex.
+    let b2 = Builder.new(CMD_CAPABILITIES_EXCHANGE, APP_BASE, MSG_REQUEST, 1, 2)
+    b2.bytes(AVP_HOST_IP_ADDRESS, 0, true, [0, 5, 1, 255])
+    let m2 = b2.finish()?
+    let msg2 = Message.new()
+    decode(m2, mut msg2)?
+    let a2 = msg2.avps[0].as_address(m2).unwrap_or(Address { family: 0, bytes: [] })
+    assert a2.family == 5
+    assert a2.to_str() == "01ff"
+}
+
+test "an address of the wrong length reads as none" {
+    let b = Builder.new(CMD_CAPABILITIES_EXCHANGE, APP_BASE, MSG_REQUEST, 1, 2)
+    b.bytes(AVP_HOST_IP_ADDRESS, 0, true, [0, 1, 10, 1, 2])
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].as_address(m).is_none()
+}
+
+test "find_all returns every repeat of an AVP" {
+    let b = Builder.new(CMD_CAPABILITIES_EXCHANGE, APP_BASE, MSG_REQUEST, 1, 2)
+    b.u32(AVP_AUTH_APPLICATION_ID, 0, true, 16777251)
+    b.u32(AVP_AUTH_APPLICATION_ID, 0, true, 16777238)
+    b.u32(AVP_AUTH_APPLICATION_ID, 0, true, 4)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.find_all(AVP_AUTH_APPLICATION_ID, 0).len() == 3
+    assert msg.find_all(AVP_ORIGIN_HOST, 0).len() == 0
+}
+
+test "finish closes groups left open and header fields come through" {
+    let b = Builder.new(CMD_UPDATE_LOCATION, APP_S6A, MSG_REQUEST | MSG_PROXIABLE, 77, 88)
+    b.begin_group(1400, VENDOR_3GPP, true)
+    b.u32(1423, VENDOR_3GPP, true, 5)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.command == CMD_UPDATE_LOCATION
+    assert msg.app_id == APP_S6A
+    assert msg.hop_by_hop == 77
+    assert msg.end_to_end == 88
+    assert msg.flags == 192
+    assert msg.avps.len() == 2
+    assert msg.avps[0].end == 2
+}
+
+test "a string whose length is not a multiple of 4 is padded and decodes" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.text(AVP_SESSION_ID, 0, true, "abcde")
+    b.text(AVP_ORIGIN_HOST, 0, true, "fg")
+    let m = b.finish()?
+    assert m.len() % 4 == 0
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 2
+    assert msg.avps[0].len == 5
+    assert msg.avps[1].as_str(m).unwrap_or("") == "fg"
+}
+
+test "building then decoding then encoding is stable" (seed: u64, mut t: std.Tape) {
+    let b = Builder.new(CMD_CREDIT_CONTROL, APP_GX, MSG_REQUEST, t.pick(1000).to_u32(), t.pick(1000).to_u32())
+    let n: u64 = t.uint_span(0, 8)
+    for _ in 0..n {
+        let kind: u64 = t.pick(4)
+        if kind == 0 {
+            let codes: Vec<u32> = [AVP_VENDOR_ID, AVP_ORIGIN_STATE_ID, AVP_SUPPORTED_VENDOR_ID, AVP_FIRMWARE_REVISION]
+            b.u32(codes[t.pick(4)], 0, t.bool(), t.pick(100000).to_u32())
+        } else if kind == 1 {
+            b.text(AVP_SESSION_ID, 0, true, t.ascii(20))
+        } else if kind == 2 {
+            b.begin_group(443, 0, true)
+            b.u32(450, 0, true, 1)
+            b.text(444, 0, true, t.ascii(12))
+            b.end_group()
+        } else {
+            b.bytes(t.uint_span(60000, 60100).to_u32(), 77777, false, t.bytes(9))
+        }
+    }
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert encoded(m, msg)? == m
+}
+
+// An S6a exchange end to end: an MME asks for a subscriber's location update, the HSS
+// reads the request and answers with the same Session-Id and an APN configuration.
+test "an S6a update-location request is read and answered" {
+    let req = Builder.new(CMD_UPDATE_LOCATION, APP_S6A, MSG_REQUEST | MSG_PROXIABLE, 10, 20)
+    req.text(AVP_SESSION_ID, 0, true, "mme01.epc.example.org;100;7")
+    req.u32(AVP_AUTH_SESSION_STATE, 0, true, 1)
+    req.text(AVP_ORIGIN_HOST, 0, true, "mme01.epc.example.org")
+    req.text(AVP_ORIGIN_REALM, 0, true, "epc.example.org")
+    req.text(AVP_DESTINATION_REALM, 0, true, "hss.example.org")
+    req.text(AVP_USER_NAME, 0, true, "302220123456789")
+    let wire = req.finish()?
+
+    // The HSS side.
+    let rq = Message.new()
+    decode(wire, mut rq)?
+    assert rq.command == CMD_UPDATE_LOCATION
+    assert (rq.flags & MSG_REQUEST) != 0
+    let imsi = rq.avps[rq.find(AVP_USER_NAME, 0).unwrap_or(99)].as_str(wire).unwrap_or("")
+    let sid = rq.avps[rq.find(AVP_SESSION_ID, 0).unwrap_or(99)].as_str(wire).unwrap_or("")
+    assert imsi == "302220123456789"
+
+    let ans = Builder.new(CMD_UPDATE_LOCATION, APP_S6A, MSG_PROXIABLE, rq.hop_by_hop, rq.end_to_end)
+    ans.text(AVP_SESSION_ID, 0, true, sid)
+    ans.u32(AVP_RESULT_CODE, 0, true, 2001)
+    ans.text(AVP_ORIGIN_HOST, 0, true, "hss.example.org")
+    ans.text(AVP_ORIGIN_REALM, 0, true, "example.org")
+    ans.begin_group(1400, VENDOR_3GPP, true)
+    ans.begin_group(1429, VENDOR_3GPP, true)
+    ans.begin_group(1430, VENDOR_3GPP, true)
+    ans.u32(1423, VENDOR_3GPP, true, 1)
+    ans.text(493, 0, true, "internet")
+    ans.end_group()
+    ans.end_group()
+    ans.end_group()
+    let reply = ans.finish()?
+
+    // The MME side.
+    let rs = Message.new()
+    decode(reply, mut rs)?
+    assert (rs.flags & MSG_REQUEST) == 0
+    assert rs.hop_by_hop == 10
+    assert rs.end_to_end == 20
+    assert rs.avps[rs.find(AVP_SESSION_ID, 0).unwrap_or(99)].as_str(reply).unwrap_or("") == sid
+    assert rs.avps[rs.find(AVP_RESULT_CODE, 0).unwrap_or(99)].as_u32(reply).unwrap_or(0) == 2001
+    let sub = rs.find(1400, VENDOR_3GPP).unwrap_or(99)
+    let profile = rs.find_child(sub, 1429, VENDOR_3GPP).unwrap_or(99)
+    let cfg = rs.find_child(profile, 1430, VENDOR_3GPP).unwrap_or(99)
+    let apn = rs.find_child(cfg, 493, 0).unwrap_or(99)
+    assert rs.avps[apn].as_str(reply).unwrap_or("") == "internet"
+}
+
+test "avp_key finds a name and avp_name gives it back" {
+    let k = avp_key("Session-Id").unwrap_or(AvpKey { vendor: 1, code: 1 })
+    assert k.vendor == 0
+    assert k.code == 263
+    let g = avp_key("Subscription-Data").unwrap_or(AvpKey { vendor: 1, code: 1 })
+    assert g.vendor == VENDOR_3GPP
+    assert g.code == 1400
+    assert avp_name(0, 264).unwrap_or("") == "Origin-Host"
+    assert avp_name(VENDOR_3GPP, 1400).unwrap_or("") == "Subscription-Data"
+    assert avp_key("No-Such-Avp").is_none()
+    assert avp_name(0, 4000000).is_none()
+    // Names are case sensitive and not matched by prefix.
+    assert avp_key("session-id").is_none()
+    assert avp_key("Session-I").is_none()
+    assert avp_key("").is_none()
+}
+
+test "every name in the dictionary round-trips through its code" {
+    for i in 0..NAME_COUNT {
+        let name = NAME_TEXT[i].clone()
+        let k = avp_key(name).unwrap_or(AvpKey { vendor: 1, code: 1 })
+        assert k.vendor == NAME_VENDOR[i]
+        assert k.code == NAME_CODE[i]
+        assert avp_name(k.vendor, k.code).unwrap_or("") == name
+    }
+}
+
+test "find_name and find_child_name look up by dictionary name" {
+    let m = build_sample()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    let i = msg.find_name("Origin-Host")
+    assert msg.avps[i.unwrap_or(99)].as_str(m).unwrap_or("") == "mme01.example.org"
+    assert msg.find_name("Origin-Realm").is_none()
+    assert msg.find_name("No-Such-Avp").is_none()
+    let sub = msg.find_name("Subscription-Data").unwrap_or(99)
+    let profile = msg.find_child_name(sub, "APN-Configuration-Profile").unwrap_or(99)
+    let ctx = msg.find_child_name(profile, "Context-Identifier").unwrap_or(99)
+    assert msg.avps[ctx].as_u32(m).unwrap_or(0) == 1
+    assert msg.avps[ctx].name().unwrap_or("") == "Context-Identifier"
+    // A nested name is not a top-level hit.
+    assert msg.find_name("Context-Identifier").is_none()
+}
+
+test "a code-0 AVP has no name and looking it up does not trap" {
+    // (vendor 0, code 0) equals the key that marks an empty slot in the dictionary table.
+    let b = Builder.new(CMD_DEVICE_WATCHDOG, APP_BASE, MSG_REQUEST, 1, 2)
+    b.u32(0, 0, false, 7)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].name().is_none()
+    assert avp_name(0, 0).is_none()
+    assert avp_name(VENDOR_3GPP, 0).is_none()
+}
+
+test "an unmatched end_group does nothing" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.end_group()
+    b.text(AVP_SESSION_ID, 0, true, "x")
+    b.end_group()
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps.len() == 1
+}
+
+test "finish fails when an AVP is too long for a 24-bit length" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    let big = Vec.filled(16777216, 0u8)
+    b.bytes(50000, 99999, false, big)
+    assert (try b.finish()) is .Err(.TooLong)
+}
+
+test "Integer64 values read as signed" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.u64(552, VENDOR_3GPP, false, 18446744073709551615)
+    b.u64(929, VENDOR_3GPP, false, 5)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].as_i64(m).unwrap_or(0) == -1
+    assert msg.avps[1].as_i64(m).unwrap_or(0) == 5
+    assert msg.avps[0].as_u64(m).unwrap_or(0) == 18446744073709551615
+}
+
+test "a typed reader looks at the length, not the dictionary type" {
+    // User-Name is a string; a 4-byte value still reads as a u32.
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.text(AVP_USER_NAME, 0, true, "abcd")
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].kind == KIND_UTF8
+    assert msg.avps[0].as_u32(m).unwrap_or(0) == 1633837924
+}
+
+test "finish fails when the command code does not fit 24 bits" {
+    let b = Builder.new(16777216, 0, MSG_REQUEST, 1, 2)
+    assert (try b.finish()) is .Err(.TooLong)
+    let ok = Builder.new(16777215, 0, MSG_REQUEST, 1, 2)
+    let m = ok.finish()?
+    assert m.len() == 20
+}
+
+test "as_i64 reads the extremes" {
+    let b = Builder.new(1, 0, MSG_REQUEST, 1, 2)
+    b.u64(552, VENDOR_3GPP, false, 9223372036854775808)
+    b.u64(929, VENDOR_3GPP, false, 9223372036854775807)
+    let m = b.finish()?
+    let msg = Message.new()
+    decode(m, mut msg)?
+    assert msg.avps[0].as_i64(m).unwrap_or(0) == -9223372036854775807 - 1
+    assert msg.avps[1].as_i64(m).unwrap_or(0) == 9223372036854775807
+}

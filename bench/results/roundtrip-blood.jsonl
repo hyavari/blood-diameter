@@ -1,0 +1,7 @@
+{"impl":"blood-diameter","file":"corpus/cer.bin","messages":2000,"identical":2000}
+{"impl":"blood-diameter","file":"corpus/dwr.bin","messages":2000,"identical":2000}
+{"impl":"blood-diameter","file":"corpus/ulr.bin","messages":2000,"identical":2000}
+{"impl":"blood-diameter","file":"corpus/ula.bin","messages":2000,"identical":2000}
+{"impl":"blood-diameter","file":"corpus/ula_big.bin","messages":200,"identical":200}
+{"impl":"blood-diameter","file":"corpus/ccr.bin","messages":2000,"identical":2000}
+{"impl":"blood-diameter","file":"corpus/unknown64k.bin","messages":20,"identical":20}
