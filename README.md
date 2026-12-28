@@ -59,7 +59,7 @@ An `Avp` records where its data sits in the buffer you decoded from, so keep tha
 Blood has no package registry. Once this repository is published on GitHub:
 
 ```sh
-blood pkg add github:OWNER/blood-diameter@v0.1.0 --path diameter
+blood pkg add github:hyavari/blood-diameter@v0.1.0 --path diameter
 ```
 
 The library needs no host access (`caps: []`). It is also a workspace member, so it can sit next to your own packages:
