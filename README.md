@@ -58,10 +58,10 @@ An `Avp` records where its data sits in the buffer you decoded from, so keep tha
 
 ## Install
 
-Blood has no package registry; add it from GitHub:
+Blood has no package registry; add it from GitHub. The latest tag is `v0.2.0`:
 
 ```sh
-blood pkg add github:hyavari/blood-diameter@v0.1.0 --path diameter
+blood pkg add github:hyavari/blood-diameter@v0.2.0 --path diameter
 ```
 
 The library needs no host access (`caps: []`). It is also a workspace member, so it can sit next to your own packages:
@@ -70,7 +70,22 @@ The library needs no host access (`caps: []`). It is also a workspace member, so
 Workspace { members: ["diameter", "app"] }      // app: Dep { name: "diameter", caps: [] }
 ```
 
-The workspace route is exercised by `diameter-example` in this repository. The `github:` route was checked against the `v0.1.0` tag: `blood pkg add` fetched the package, and a small app built a message with it, decoded it and read a field back.
+**The C library.** To use the decoder from C, C++, Node or another language, build the shared library from a clone of the repository (see [C library](#c-library)):
+
+```sh
+git clone --branch v0.2.0 https://github.com/hyavari/blood-diameter && cd blood-diameter
+blood build diameter_c --emit cdylib --emit-header diameter.h -o libdiameter.dylib   # libdiameter.so on Linux
+```
+
+A Blood program that depends on the `diameter_c` package itself has to be given permission for the native functions it exports, or `blood pkg add` refuses it and prints the flags:
+
+```sh
+blood pkg add github:hyavari/blood-diameter@v0.2.0 --path diameter-c --name diameter_c \
+  --allow-ffi --allow-callback diam_avp_key --allow-callback diam_avp_name --allow-callback diam_decode \
+  --allow-callback diam_decode_batch --allow-callback diam_encode --allow-callback diam_noop
+```
+
+The workspace route is exercised by `diameter-example` in this repository. The `github:` routes were checked against the `v0.2.0` tag in a new package: both `blood pkg add` commands above fetched their package and `blood check` passed. An earlier check with the `v0.1.0` tag built a message, decoded it and read a field back; I have not run that program again against `v0.2.0`.
 
 ## Benchmarks
 
