@@ -1,1 +1,1 @@
-Workspace { members: ["diameter", "diameter-bench", "diameter-example"] }
+Workspace { members: ["diameter", "diameter-bench", "diameter-example"], toolchain: "0.0.25" }
