@@ -56,7 +56,7 @@ An `Avp` records where its data sits in the buffer you decoded from, so keep tha
 
 ## Install
 
-Blood has no package registry. Once this repository is published on GitHub:
+Blood has no package registry; add it from GitHub:
 
 ```sh
 blood pkg add github:hyavari/blood-diameter@v0.1.0 --path diameter
@@ -68,7 +68,7 @@ The library needs no host access (`caps: []`). It is also a workspace member, so
 Workspace { members: ["diameter", "app"] }      // app: Dep { name: "diameter", caps: [] }
 ```
 
-The workspace route is exercised by `diameter-example` in this repository. The `github:` route works only after the repository is public, and I have not tried it.
+The workspace route is exercised by `diameter-example` in this repository. The `github:` route was checked against the `v0.1.0` tag: `blood pkg add` fetched the package, and a small app built a message with it, decoded it and read a field back.
 
 ## Benchmarks
 
