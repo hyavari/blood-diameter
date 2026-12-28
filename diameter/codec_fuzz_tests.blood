@@ -408,3 +408,13 @@ test "encode that does not fit 24 bits fails and leaves the output as it was" {
     assert (try encode(m, msg, mut out)) is .Err(.TooLong)
     assert out.len() == 1
 }
+
+test "encode refuses a command code that does not fit 24 bits" {
+    let m = sample()
+    let msg = Message.new()
+    decode(m, mut msg)?
+    msg.command = 16777216
+    let out = std.bytes.Bytes.new()
+    assert (try encode(m, msg, mut out)) is .Err(.TooLong)
+    assert out.len() == 0
+}

@@ -218,6 +218,9 @@ pub fn digest(buf: [u8], msg: Message) -> u64 {
 /// the same bytes. The header length is recomputed from the AVPs written; a message or AVP
 /// that would not fit the 24-bit length field fails with `TooLong`, and `out` is cut back to what it held before.
 pub fn encode(buf: [u8], msg: Message, mut out: std.bytes.Bytes) fails { Error } {
+    if msg.command.to_u64() > MAX_LEN {
+        fail .TooLong
+    }
     let start: u64 = out.len()
     out.push_byte(1)
     out.push_u24_be(0)

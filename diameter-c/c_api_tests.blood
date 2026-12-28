@@ -89,3 +89,222 @@ test "diam_avp_name and diam_avp_key agree" {
 test "diam_noop adds one" {
     assert diam_noop(41) == 42
 }
+
+test "diam_encode writes a decoded message back as the same bytes" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode(m, mut table) > 0
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    let n = diam_encode(m, table, mut out)
+    assert n == m.len().to_i64()
+    assert out.slice(0, m.len()) == m
+}
+
+test "diam_encode rewrites one block of a batch" {
+    let m = sample_message()?
+    let w = std.bytes.Writer.new()
+    for _ in 0..3 {
+        w.push_u32_be(m.len().to_u32())
+        w.push_bytes(m)
+    }
+    let buf = w.into_vec()
+    let table: Vec<u32> = Vec.filled(512, 0u32)
+    assert diam_decode_batch(buf, mut table) > 0
+    let block: u64 = HEADER_WORDS + 2 * AVP_WORDS
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    let n = diam_encode(buf, table.slice(block, table.len()), mut out)
+    assert n == m.len().to_i64()
+    assert out.slice(0, m.len()) == m
+}
+
+fn put_record(mut t: Vec<u32>, i: u64, code: u32, vendor: u32, off: u32, len: u32, end: u32, flags: u32, kind: u32) {
+    let r: u64 = HEADER_WORDS + i * AVP_WORDS
+    t[r] = code
+    t[r + 1] = vendor
+    t[r + 2] = off
+    t[r + 3] = len
+    t[r + 4] = end
+    t[r + 5] = flags | (kind << 8)
+}
+
+test "diam_encode builds a message with a group from a table and a data buffer" {
+    // What the Blood Builder makes for the same message.
+    let b = diameter.Builder.new(diameter.CMD_UPDATE_LOCATION, diameter.APP_S6A, diameter.MSG_REQUEST, 5, 6)
+    b.text(diameter.AVP_ORIGIN_HOST, 0, true, "hss.example.org")
+    b.begin_group(1400, diameter.VENDOR_3GPP, true)
+    b.u32(1423, diameter.VENDOR_3GPP, true, 1)
+    b.end_group()
+    b.text(diameter.AVP_USER_NAME, 0, true, "302220123456789")
+    let want = b.finish()?
+
+    // Data: the host name, then the 4-byte value, then the user name.
+    let data = std.bytes.Writer.new()
+    data.push_bytes(b"hss.example.org")
+    data.push_u32_be(1)
+    data.push_bytes(b"302220123456789")
+    let buf = data.into_vec()
+
+    let t: Vec<u32> = Vec.filled(64, 0u32)
+    t[3] = diameter.CMD_UPDATE_LOCATION
+    t[4] = diameter.APP_S6A
+    t[5] = 5
+    t[6] = 6
+    t[7] = 128
+    t[8] = 4
+    put_record(mut t, 0, 264, 0, 0, 15, 1, 64, 2)
+    put_record(mut t, 1, 1400, 10415, 0, 0, 3, 192, 1)
+    put_record(mut t, 2, 1423, 10415, 15, 4, 3, 192, 3)
+    put_record(mut t, 3, 1, 0, 19, 15, 4, 64, 2)
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    let n = diam_encode(buf, t, mut out)
+    assert n == want.len().to_i64()
+    assert out.slice(0, want.len()) == want
+}
+
+test "diam_encode refuses a table that is not a valid block" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode(m, mut table) > 0
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    // Too few words for the AVPs it claims.
+    assert diam_encode(m, table.slice(0, 12), mut out) == -9
+    // An AVP whose data lies outside the buffer.
+    let bad = table.clone()
+    bad[HEADER_WORDS + 2] = 100000
+    assert diam_encode(m, bad, mut out) == -9
+    // An `end` that points past the last AVP, and one that does not move forward.
+    let past = table.clone()
+    past[HEADER_WORDS + 4] = 99
+    assert diam_encode(m, past, mut out) == -9
+    let same = table.clone()
+    same[HEADER_WORDS + 4] = 0
+    assert diam_encode(m, same, mut out) == -9
+    // A plain AVP that claims children.
+    let kids = table.clone()
+    kids[HEADER_WORDS + 4] = 2
+    assert diam_encode(m, kids, mut out) == -9
+}
+
+test "diam_encode returns -7 when the output buffer is too small" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode(m, mut table) > 0
+    let small: Vec<u8> = Vec.filled(10, 0u8)
+    assert diam_encode(m, table, mut small) == -7
+}
+
+test "diam_encode refuses a child whose end lies beyond its group's end" {
+    let buf: Vec<u8> = [1, 2, 3, 4, 5, 6, 7, 8]
+    let t: Vec<u32> = Vec.filled(64, 0u32)
+    t[7] = 128
+    t[8] = 4
+    // A group holding two AVPs (indexes 1 and 2), where the first of them is itself a group that says it runs to index 4.
+    put_record(mut t, 0, 1400, 10415, 0, 0, 3, 192, 1)
+    put_record(mut t, 1, 1429, 10415, 0, 0, 4, 192, 1)
+    put_record(mut t, 2, 1423, 10415, 4, 4, 3, 192, 3)
+    put_record(mut t, 3, 1, 0, 0, 4, 4, 64, 2)
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    assert diam_encode(buf, t, mut out) == -9
+}
+
+fn nested_table(groups: u64) -> Vec<u32> {
+    // `groups` Grouped AVPs, each holding the next, and a four-byte leaf inside the last of them.
+    let n: u64 = groups + 1
+    let t: Vec<u32> = Vec.filled(HEADER_WORDS + n * AVP_WORDS, 0u32)
+    t[7] = 128
+    t[8] = n.to_u32()
+    for i in 0..groups {
+        put_record(mut t, i, 1429, 10415, 0, 0, n.to_u32(), 192, 1)
+    }
+    put_record(mut t, groups, 1423, 10415, 0, 4, n.to_u32(), 192, 3)
+    t
+}
+
+test "diam_encode accepts 16 nested groups and refuses more, however many" {
+    let buf: Vec<u8> = [0, 0, 0, 1]
+    let out: Vec<u8> = Vec.filled(1 << 16, 0u8)
+    assert diam_encode(buf, nested_table(16), mut out) > 0
+    assert diam_encode(buf, nested_table(17), mut out) == -9
+    // A table of 100,000 groups must be refused, not followed 100,000 levels deep.
+    assert diam_encode(buf, nested_table(100000), mut out) == -9
+}
+
+test "diam_encode stops before building an output that cannot fit" {
+    // Three records that all point at the same 10,000,000 bytes: the message would be 30 MB.
+    let buf: Vec<u8> = Vec.filled(10000000, 7u8)
+    let t: Vec<u32> = Vec.filled(HEADER_WORDS + 3 * AVP_WORDS, 0u32)
+    t[7] = 128
+    t[8] = 3
+    for i in 0..3 {
+        put_record(mut t, i, 50000, 99999, 0, 10000000, (i + 1).to_u32(), 128, 7)
+    }
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    assert diam_encode(buf, t, mut out) == -6
+}
+
+test "diam_encode refuses the block of a message that did not decode" {
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode(b"\x02\x00\x00\x14\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00\x00", mut table) > 0
+    assert table[0] != 0
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    assert diam_encode(b"", table, mut out) == -9
+}
+
+test "diam_encode refuses a command code that does not fit 24 bits" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode(m, mut table) > 0
+    table[3] = 16777217
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    assert diam_encode(m, table, mut out) == -6
+}
+
+test "diam_encode refuses a vendor with the Vendor flag clear" {
+    let m = sample_message()?
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode(m, mut table) > 0
+    // Record 0 is Origin-Host (flags 64, no vendor). Give it a vendor without the flag.
+    table[HEADER_WORDS + 1] = 10415
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    assert diam_encode(m, table, mut out) == -9
+}
+
+test "diam_encode refuses an empty block, a short block and a count it cannot hold" {
+    let out: Vec<u8> = Vec.filled(256, 0u8)
+    let none: Vec<u32> = []
+    assert diam_encode(b"", none, mut out) == -9
+    let short: Vec<u32> = Vec.filled(8, 0u32)
+    assert diam_encode(b"", short, mut out) == -9
+    let huge: Vec<u32> = Vec.filled(HEADER_WORDS, 0u32)
+    huge[8] = 4294967295
+    assert diam_encode(b"", huge, mut out) == -9
+}
+
+test "diam_avp_key refuses an output that is too small" {
+    let one: Vec<u32> = Vec.filled(1, 0u32)
+    assert diam_avp_key(b"Origin-Host", mut one) == -7
+    assert one[0] == 0
+}
+
+test "diam_noop wraps instead of trapping" {
+    assert diam_noop(18446744073709551615) == 0
+}
+
+test "diam_decode_batch refuses bytes after the last message" {
+    let m = sample_message()?
+    let w = std.bytes.Writer.new()
+    w.push_u32_be(m.len().to_u32())
+    w.push_bytes(m)
+    w.push_u8(1)
+    w.push_u8(2)
+    let table: Vec<u32> = Vec.filled(64, 0u32)
+    assert diam_decode_batch(w.view_of(), mut table) == -8
+}
+
+test "a batch offset above 32 bits is not representable" {
+    assert offset_fits(0, 100)
+    assert offset_fits(4294967290, 5)
+    assert !offset_fits(4294967290, 6)
+    assert offset_fits(4294967295, 0)
+    assert !offset_fits(4294967295, 1)
+}

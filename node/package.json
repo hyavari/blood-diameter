@@ -1,0 +1,7 @@
+{
+  "name": "blood-diameter-node-spike",
+  "private": true,
+  "version": "0.0.0",
+  "description": "A spike: call the blood-diameter C library from Node through koffi",
+  "dependencies": { "koffi": "2.9.2" }
+}

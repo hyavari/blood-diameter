@@ -17,7 +17,8 @@ pub const AVP_WORDS: u64 = 6
 
 // Error codes: the same set as the library's Error, as negative numbers.
 //  -1 truncated  -2 bad version  -3 bad length  -4 bad AVP  -5 nesting too deep  -6 too long
-//  -7 the table is too small  -8 the length prefix of a batch message is wrong
+//  -7 the table or output buffer is too small  -8 the length prefix of a batch message is wrong
+//  -9 the table given to diam_encode is not a valid block
 
 fn code_of(e: diameter.Error) -> i64 {
     match e {
@@ -61,8 +62,14 @@ fn write_block(m: [u8], msg_off: u64, msg: diameter.Message, status: i64, mut ta
     (at + need).to_i64()
 }
 
+/// The table holds offsets as 32-bit words, so a batch buffer must stay below 4 GiB.
+fn offset_fits(off: u64, n: u64) -> bool {
+    off + n <= 4294967295
+}
+
 /// Nothing: lets a caller measure the cost of crossing into the library.
 @export("diam_noop")
+@overflow(wrap)
 pub fn diam_noop(x: u64) -> u64 {
     x + 1
 }
@@ -81,7 +88,10 @@ pub fn diam_decode(msg: [u8], mut table: [u32]) -> i64 {
 
 /// Decode a batch: `buf` holds messages, each preceded by its length as 4 bytes, big endian. One message
 /// object is reused for the whole batch. Returns the number of words written, or a negative code. A message
-/// that does not decode gets a block with its error in `status`, and the batch goes on.
+/// that does not decode gets a block with its error in `status`, and the batch goes on. -8 means the buffer is
+/// not a clean sequence of framed messages (a length that runs past the end, bytes left after the last
+/// message, or a buffer of 4 GiB or more). On -7 or -8 the blocks written so far stay in the table but
+/// only the code is returned: retry with a larger table, or fix the buffer.
 @export("diam_decode_batch")
 pub fn diam_decode_batch(buf: [u8], mut table: [u32]) -> i64 {
     let m = diameter.Message.new()
@@ -89,7 +99,7 @@ pub fn diam_decode_batch(buf: [u8], mut table: [u32]) -> i64 {
     let off: u64 = 0
     while off + 4 <= buf.len() {
         let n: u64 = diameter.be32(buf, off).to_u64()
-        if off + 4 + n > buf.len() {
+        if off + 4 + n > buf.len() || !offset_fits(off + 4, n) {
             return -8
         }
         let one: [u8] = buf[off + 4..off + 4 + n]
@@ -102,7 +112,109 @@ pub fn diam_decode_batch(buf: [u8], mut table: [u32]) -> i64 {
         at = next.to_u64()
         off += 4 + n
     }
+    if off != buf.len() {
+        return -8
+    }
     at.to_i64()
+}
+
+/// Write the message that a table block describes as wire bytes into `out`. `block` starts at the block's
+/// header (hand over the rest of the table from that word on) and `buf` is the buffer its offsets point into:
+/// the input that was decoded, or a data buffer you filled for a message you are building. For a block
+/// from `diam_decode` or `diam_decode_batch` the result is the original bytes, if they were canonical. To
+/// build a message, fill the header words (command, application id, hop-by-hop id, end-to-end id, flags,
+/// AVP count), then one record per AVP in document order: code, vendor, offset and length of its data in
+/// `buf`, the index of the AVP after it and its children, and flags | kind << 8. A Grouped AVP has kind 1, its
+/// data is its children and `end` says where they stop; set the Vendor flag (128) when the vendor is not 0 and
+/// the Mandatory flag (64) as needed; a vendor other than 0 needs the Vendor flag. Returns the number of
+/// bytes written, or -7 when `out` is too small, -6 when the message would not fit 24-bit lengths (or the
+/// command code does not), -9 when the block is not valid: it describes a message that did not decode
+/// (`status` not 0), a record's data lies outside `buf`, `end` values do not nest, groups nest deeper than 16
+/// or a vendor has no Vendor flag. A block from `diam_decode` or `diam_decode_batch` gives back the original
+/// bytes if they were canonical (zero padding, a Message Length that is a multiple of 4, no bytes after it).
+@export("diam_encode")
+pub fn diam_encode(buf: [u8], block: [u32], mut out: [u8]) -> i64 {
+    if block.len() < HEADER_WORDS {
+        return -9
+    }
+    if block[0] != 0 {
+        return -9
+    }
+    let n: u64 = block[8].to_u64()
+    if HEADER_WORDS + n * AVP_WORDS > block.len() {
+        return -9
+    }
+    let m = diameter.Message.new()
+    // The size of the message as it will be written, counted before anything is built.
+    let total: u64 = diameter.HEADER_LEN
+    m.command = block[3]
+    m.app_id = block[4]
+    m.hop_by_hop = block[5]
+    m.end_to_end = block[6]
+    m.flags = (block[7] & 255).to_u8()
+    let open: Vec<u64> = Vec.new()
+    for i in 0..n {
+        let r: u64 = HEADER_WORDS + i * AVP_WORDS
+        let off: u64 = block[r + 2].to_u64()
+        let len: u64 = block[r + 3].to_u64()
+        let end: u64 = block[r + 4].to_u64()
+        let kind: u8 = ((block[r + 5] >> 8) & 255).to_u8()
+        let flags: u32 = block[r + 5] & 255
+        if end <= i || end > n {
+            return -9
+        }
+        if (flags & 128) == 0 && block[r + 1] != 0 {
+            return -9
+        }
+        while open.len() > 0 && i >= open[open.len() - 1] {
+            let _ = open.pop() catch { _ => 0 }
+        }
+        if open.len() > 0 && end > open[open.len() - 1] {
+            return -9
+        }
+        let data_off: u32 = 0
+        let data_len: u32 = 0
+        if kind == diameter.KIND_GROUPED {
+            if end > i + 1 {
+                open.push(end)
+                if open.len() > diameter.MAX_DEPTH {
+                    return -9
+                }
+                data_len = 1
+            }
+            total += if (flags & 128) != 0 { 12 } else { 8 }
+        } else {
+            if end != i + 1 || off + len > buf.len() {
+                return -9
+            }
+            data_off = off.to_u32()
+            data_len = len.to_u32()
+            total += (if (flags & 128) != 0 { 12 } else { 8 }) + ((len + 3) & 18446744073709551612)
+        }
+        if total > diameter.MAX_LEN {
+            return -6
+        }
+        m.avps.push(diameter.Avp {
+            code: block[r], vendor: block[r + 1], off: data_off, len: data_len,
+            end: end.to_u32(), flags: (block[r + 5] & 255).to_u8(), kind,
+        })
+    }
+    if total > out.len() {
+        return -7
+    }
+    let bytes = std.bytes.Bytes.with_capacity(total)
+    let w = try diameter.encode(buf, m, mut bytes)
+    if w.is_err() {
+        return -6
+    }
+    if bytes.len() > out.len() {
+        return -7
+    }
+    let src: [u8] = bytes.view_of()
+    for i in 0..src.len() {
+        out[i] = src[i]
+    }
+    src.len().to_i64()
 }
 
 /// The dictionary name of an AVP, written to `out` (not NUL-terminated). Returns its length, 0 when the
@@ -123,9 +235,13 @@ pub fn diam_avp_name(vendor: u32, code: u32, mut out: [u8]) -> i64 {
     0
 }
 
-/// The vendor and code for a dictionary name, written to `out[0]` and `out[1]`. Returns 1 when found, 0 when not.
+/// The vendor and code for a dictionary name, written to `out[0]` and `out[1]`. Returns 1 when found, 0 when
+/// not, or -7 when `out` has fewer than 2 words.
 @export("diam_avp_key")
 pub fn diam_avp_key(name: [u8], mut out: [u32]) -> i64 {
+    if out.len() < 2 {
+        return -7
+    }
     let s = try std.text.from_utf8_slice(name)
     if s is .Ok(text) {
         let k = diameter.avp_key(text)

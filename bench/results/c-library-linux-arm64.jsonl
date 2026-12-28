@@ -1,0 +1,7 @@
+{"impl":"blood-diameter-c","file":"bench/corpus/cer.bin","messages":2000,"avgBytes":248,"emptyCallNs":7.9,"singleDecodeNsPerMsg":111,"batchDecodeNsPerMsg":86,"encodeNsPerMsg":168,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"bench/corpus/dwr.bin","messages":2000,"avgBytes":116,"emptyCallNs":8.4,"singleDecodeNsPerMsg":44,"batchDecodeNsPerMsg":17,"encodeNsPerMsg":66,"runs":5,"sink":0}
+{"impl":"blood-diameter-c","file":"bench/corpus/ulr.bin","messages":2000,"avgBytes":311,"emptyCallNs":7.9,"singleDecodeNsPerMsg":91,"batchDecodeNsPerMsg":65,"encodeNsPerMsg":172,"runs":5,"sink":4}
+{"impl":"blood-diameter-c","file":"bench/corpus/ula.bin","messages":2000,"avgBytes":960,"emptyCallNs":8.0,"singleDecodeNsPerMsg":434,"batchDecodeNsPerMsg":393,"encodeNsPerMsg":691,"runs":5,"sink":4}
+{"impl":"blood-diameter-c","file":"bench/corpus/ula_big.bin","messages":200,"avgBytes":6238,"emptyCallNs":7.8,"singleDecodeNsPerMsg":2890,"batchDecodeNsPerMsg":2844,"encodeNsPerMsg":8986,"runs":5,"sink":8}
+{"impl":"blood-diameter-c","file":"bench/corpus/ccr.bin","messages":2000,"avgBytes":363,"emptyCallNs":7.9,"singleDecodeNsPerMsg":127,"batchDecodeNsPerMsg":104,"encodeNsPerMsg":228,"runs":5,"sink":4}
+{"impl":"blood-diameter-c","file":"bench/corpus/unknown64k.bin","messages":20,"avgBytes":65509,"emptyCallNs":7.9,"singleDecodeNsPerMsg":17718,"batchDecodeNsPerMsg":18482,"encodeNsPerMsg":61253,"runs":5,"sink":2}

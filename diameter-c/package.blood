@@ -5,5 +5,5 @@ Package {
         Dep { name: "diameter", caps: [] }
     ]
     caps: []
-    ffi: Ffi { symbols: ["diam_noop", "diam_decode", "diam_decode_batch", "diam_avp_name", "diam_avp_key"] }
+    ffi: Ffi { symbols: ["diam_noop", "diam_decode", "diam_decode_batch", "diam_encode", "diam_avp_name", "diam_avp_key"] }
 }

@@ -21,12 +21,25 @@ for f in cer dwr ulr ula ula_big ccr unknown64k; do
   node "$root/bench/node/verify.js" "$root/bench/corpus/$f.bin" > "$work/$f.node"
   "$work/ctest" verify "$root/bench/corpus/$f.bin" > "$work/$f.c"
   cmp -s "$work/$f.node" "$work/$f.c" || { echo "C and Node differ on $f" >&2; exit 1; }
-  echo "   $f ok"
+  "$work/ctest" roundtrip "$root/bench/corpus/$f.bin" | python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+sys.exit(0 if d['identical'] == d['messages'] else 1)" || { echo "diam_encode does not give back every $f message" >&2; exit 1; }
+  echo "   $f ok (decode matches, encode gives back identical bytes)"
 done
+
+echo "== hostile input"
+"$work/ctest" fuzz "$root/bench/corpus/ula.bin" 200000
+"$work/ctest" fuzz "$root/bench/corpus/ccr.bin" 200000
+"$work/ctest" robust "$root/bench/corpus/malformed.bin"
 
 echo "== timing"
 out="${OUT:-$root/bench/results}/c-library.jsonl"
-: > "$out"
+mkdir -p "$(dirname "$out")"
+# Write to a temporary file and move it into place only when every run finished, so a failed run keeps the old results.
+tmp="$work/c-library.jsonl"
+: > "$tmp"
 for f in cer dwr ulr ula ula_big ccr unknown64k; do
-  "$work/ctest" bench "$root/bench/corpus/$f.bin" "$SECS" "$RUNS" | tee -a "$out"
+  "$work/ctest" bench "$root/bench/corpus/$f.bin" "$SECS" "$RUNS" | tee -a "$tmp"
 done
+mv "$tmp" "$out"
